@@ -1,5 +1,7 @@
 # Claude Pet 🐾
 
+<p align="center"><img src="docs/pet-walk.gif" width="190" alt="宠物在桌面上遛弯"/></p>
+
 > A macOS desktop pet that lives above all your windows — feed it, walk it, turn your own
 > pet's photos/videos into its skin via fully-offline AI matting (Apple Vision framework),
 > and watch it react to your Claude Code sessions. PySide6 + QML + three.js in QtWebEngine.
@@ -7,6 +9,39 @@
 > **Not affiliated with or endorsed by Anthropic.** "Claude" is a trademark of Anthropic PBC;
 > this is a community project that merely talks to your locally installed Claude Code CLI.
 > 本项目为社区作品,与 Anthropic 无关联;宠物本体功能不依赖 Claude、完全离线。
+
+## ✨ 能干什么
+
+| 🐶 你家宠物本尊上桌面 | 🍗 养成互动 | 🤖 Claude Code 联动 |
+|---|---|---|
+| 拍照/拍段视频 → **本地 AI 抠图**(系统 Vision 框架,离线、免费、不排队)→ 变成会呼吸、走路、吃饭、睡觉的桌宠 | 投喂 / 摸摸 / 玩球 / 睡觉 / 🚶遛弯,攒经验升级;饿了会喊你 | 会话在跑时头顶转 ⚙️,干完活撒花庆祝,**等你回复时蹦跶 + 系统通知**;点宠物直接续聊 |
+
+<p align="center">
+  <img src="docs/menu.png" width="330" alt="喂养菜单"/>
+</p>
+<p align="center">
+  <img src="docs/matting-demo.png" width="540" alt="AI 抠图:照片进,透明宠物出"/>
+</p>
+<p align="center">
+  <img src="docs/hero.png" width="230" alt="睡觉槽示例"/><br/>
+  <sub>「睡觉」槽 = 你家狗睡觉的照片,连地板反光都保留 —— 六个活动槽(待机/走路/吃饭/睡觉/玩耍/开心)逐槽上传,宠物按状态自动切换</sub>
+</p>
+
+## 📦 下载安装
+
+1. 到 **[Releases](../../releases)** 下载最新 `ClaudePet-*.dmg`(约 216MB,QtWebEngine 固有体量)
+2. 拖进「应用程序」
+3. 未签名应用首次打开:**右键 App → 打开 → 再点"打开"**(只需一次);或终端 `xattr -cr "/Applications/Claude Pet.app"`
+
+系统要求:macOS 14+(AI 抠图依赖系统 Vision"提取主体"能力;13 可运行但照片/视频抠图不可用),Apple 芯片体验最佳。会话联动需本机装有 [Claude Code](https://claude.com/claude-code)(可选,不装只影响该功能)。
+
+## 🚀 三步上手
+
+1. **右键宠物** → 喂养菜单(单击 = 会话面板,双击 = 摸摸,拖动 = 挪位置)
+2. 「我的模型」→ **🎬 动画宠物** → 按提示给各活动槽上传你家宠物的照片/视频(jpg/heic/mp4/mov/gif 都行,自动抠图秒级生效;方向不对点 ↻)
+3. 开着 **🚶 遛弯**,它会自己在屏幕上散步;写代码时它盯着你的 Claude Code 会话
+
+---
 
 住在你桌面上的 **3D 宠物**:18 种形象可换、可喂养、会对 Claude Code 会话有反应。
 
