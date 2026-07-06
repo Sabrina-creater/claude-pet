@@ -82,7 +82,7 @@ def ghost_log(msg):
     except Exception:
         pass
 
-APP_VERSION = "1.4.9"          # 打包时 build-mac.sh 会把日期写进包名/Info.plist
+APP_VERSION = "1.4.10"          # 打包时 build-mac.sh 会把日期写进包名/Info.plist
 DEFAULT_SPECIES = "realcat"    # 系统默认形象(高级猫),不可删除
 
 # 受保护的内置"个人"模型:显示在"我的模型"区,但不可删除/改名(如我的狗)
@@ -591,8 +591,41 @@ class PetApp(QObject):
         # 系统睡眠/唤醒时轮询定时器是冻结的,唤醒后检测不可靠。用 macOS 官方唤醒通知兜底,
         # 系统/显示器唤醒必发、主线程可靠触发 → 直接请 QML 重建宠物表面。
         self._setup_wake_observers()
+        # 显示器增删/主屏切换(双屏→单屏最典型):窗口被系统迁移到别的屏,旧屏合成缓冲
+        # 残留成白影,且 Qt 仍在正常出帧(呈现层看门狗看不见)。监听拓扑变化,去抖后
+        # 走完整恢复链(order-out/in + 推尺寸 + 无缝重建),并把窗口位置拉回可见区域
+        self._screens_timer = QTimer(self)
+        self._screens_timer.setSingleShot(True)
+        self._screens_timer.setInterval(1200)   # 拔插会连发多个事件,等迁移尘埃落定
+        self._screens_timer.timeout.connect(self._after_screens_changed)
+        gapp = QGuiApplication.instance()
+        gapp.screenAdded.connect(self._on_screens_changed)
+        gapp.screenRemoved.connect(self._on_screens_changed)
+        gapp.primaryScreenChanged.connect(self._on_screens_changed)
         ghost_log(f"pet start pid={os.getpid()} v{APP_VERSION}")
         self.refresh()
+
+    def _on_screens_changed(self, *_a):
+        ghost_log(f"display config changed -> {len(QGuiApplication.screens())} screen(s), debounce")
+        self._screens_timer.start()
+
+    def _after_screens_changed(self):
+        """显示器拓扑变化尘埃落定:位置拉回可见区域 + 完整重建表面。"""
+        w = self._win
+        if w is None:
+            return
+        scr = QGuiApplication.screenAt(w.geometry().center()) \
+            or QGuiApplication.primaryScreen()
+        if scr is not None:                      # 窗口可能停在已消失的屏坐标上,拉回来
+            g = scr.availableGeometry()
+            nx = max(g.left() + 8, min(w.x(), g.right() - w.width() - 8))
+            ny = max(g.top() + 8, min(w.y(), g.bottom() - w.height() - 8))
+            if (nx, ny) != (w.x(), w.y()):
+                ghost_log(f"pet off-screen after display change, move to ({nx},{ny})")
+                w.setX(nx)
+                w.setY(ny)
+        ghost_log("display change settled -> full revive")
+        self.surfaceStale.emit()                 # QML: order-out/in → 推尺寸 → 无缝重建
 
     def _setup_wake_observers(self):
         if QGuiApplication.platformName() != "cocoa":

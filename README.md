@@ -1,5 +1,7 @@
 # Claude Pet 🐾
 
+**[English README](README.en.md)**
+
 <p align="center"><img src="docs/pet-walk.gif" width="190" alt="宠物在桌面上遛弯"/></p>
 
 > A macOS desktop pet that lives above all your windows — feed it, walk it, turn your own
