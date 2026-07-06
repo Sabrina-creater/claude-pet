@@ -1,0 +1,16 @@
+# PyInstaller 打包产物
+/build/
+/dist/
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# 不随仓库分发的模型(见 web/assets/README.md):
+# cat.glb 来自 Sketchfab,原始许可未确认再分发权;dog.glb 是作者的私人模型
+web/assets/cat.glb
+web/assets/dog.glb
