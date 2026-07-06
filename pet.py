@@ -1930,6 +1930,24 @@ def main():
         for i in range(1, 4):
             QTimer.singleShot(6000 + i * 5000, lambda: (pet.rotateModel(k, 1), print("[yaw] +90", flush=True)))
         QTimer.singleShot(30000, app.quit)
+    if "--shots" in sys.argv:  # README 截图助手:2.5s 开会话面板 → 7s 换开菜单+槽位编辑器 → 14s 退出
+        from PySide6.QtCore import QMetaObject
+        root = engine.rootObjects()[0]
+        panelw = root.findChild(QObject, "panelWin")
+        menuw = root.findChild(QObject, "petMenuWin")
+        QTimer.singleShot(2500, lambda: QMetaObject.invokeMethod(panelw, "toggle"))
+
+        def _open_slots():
+            QMetaObject.invokeMethod(panelw, "toggle")
+            QMetaObject.invokeMethod(menuw, "toggle")
+            sp = root.findChild(QObject, "slotPop")
+            key = next((k for k, m in pet._user_models.items()
+                        if m.get("type") == "anim" and m.get("slots")), "")
+            if sp is not None and key:
+                sp.setProperty("targetKey", key)
+                sp.setProperty("visible", True)
+        QTimer.singleShot(7000, _open_slots)
+        QTimer.singleShot(14000, app.quit)
     if "--revivetest" in sys.argv:  # 白闪检测:循环开关菜单(每次关闭触发 reviveHard),外部高速连拍
         from PySide6.QtCore import QMetaObject
         menu2 = engine.rootObjects()[0].findChild(QObject, "petMenuWin")

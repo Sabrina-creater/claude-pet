@@ -17,8 +17,21 @@
 | 拍照/拍段视频 → **本地 AI 抠图**(系统 Vision 框架,离线、免费、不排队)→ 变成会呼吸、走路、吃饭、睡觉的桌宠 | 投喂 / 摸摸 / 玩球 / 睡觉 / 🚶遛弯,攒经验升级;饿了会喊你 | 会话在跑时头顶转 ⚙️,干完活撒花庆祝,**等你回复时蹦跶 + 系统通知**;点宠物直接续聊 |
 
 <p align="center">
-  <img src="docs/menu.png" width="330" alt="喂养菜单"/>
+  <img src="docs/menu.png" width="330" alt="喂养菜单"/><br/>
+  <sub>右键宠物 → 喂养菜单:投喂 / 互动 / 换形象;「我的模型」区 <b>➕ 上传 3D 模型(.glb/.gltf)</b> 或 <b>🎬 创建动画宠物</b>,左右滑动挑选、长按拖动排序</sub>
 </p>
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/panel.png" width="330" alt="Claude 会话面板"/></td>
+    <td align="center"><img src="docs/slots.png" width="330" alt="动画宠物活动槽编辑器"/></td>
+  </tr>
+  <tr>
+    <td align="center" width="360"><sub><b>点宠物 → 我的 Claude 会话</b>:谁在干活、谁在等你回复,实时同步;点进去看历史、直接续聊、一键关会话</sub></td>
+    <td align="center" width="360"><sub><b>🎬 动画宠物 · 活动槽编辑器</b>:六个动作逐槽上传照片/视频,本地 AI 抠图自动透明,✅ 实时标记进度</sub></td>
+  </tr>
+</table>
+
 <p align="center">
   <img src="docs/matting-demo.png" width="540" alt="AI 抠图:照片进,透明宠物出"/>
 </p>

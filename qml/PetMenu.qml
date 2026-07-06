@@ -517,6 +517,7 @@ Rectangle {
     // 活动槽编辑器:引导用户给动画宠物的每个活动上传动画
     Rectangle {
         id: slotPop
+        objectName: "slotPop"
         property string targetKey: ""
         property string pendingSlot: ""
         property var slotDefs: JSON.parse(petApp.animSlotDefsJson || "[]")
