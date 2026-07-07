@@ -51,6 +51,7 @@
    - 或终端执行:`xattr -cr "/Applications/Claude Pet.app"`
    - 注意:Apple 芯片 (M1/M2/M3) 上**右键 App → 打开 是绕不过去的**,必须用上面两种方式之一
 4. 打开后宠物出现在屏幕右下角,菜单栏会有 🐱 图标。**看不到菜单栏图标?** 刘海屏 MacBook 菜单栏满了会把新图标挤掉——不影响使用,所有操作(大小/形象/退出)右键宠物都有;想找回图标就清理几个菜单栏项或用 [Ice](https://github.com/jordanbaird/Ice)/Bartender
+5. 以后有新版会**自动提示更新**(每天静默检查一次 GitHub Releases,一键下载换包重启);也可托盘「⬆️ 检查更新」手动查
 
 系统要求:macOS 14+(AI 抠图依赖系统 Vision"提取主体"能力;13 可运行但照片/视频抠图不可用)。当前发布包为 **Apple 芯片 (arm64)** 构建,Intel Mac 需自行从源码打包。会话联动需本机装有 [Claude Code](https://claude.com/claude-code)(可选,不装只影响该功能)。
 

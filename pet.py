@@ -85,7 +85,18 @@ def ghost_log(msg):
     except Exception:
         pass
 
-APP_VERSION = "1.4.11"          # 打包时 build-mac.sh 会把日期写进包名/Info.plist
+APP_VERSION = "1.4.12"          # 打包时 build-mac.sh 会把日期写进包名/Info.plist
+
+# ── 应用内自动更新:查 GitHub Releases,有新版弹框问一声,确认后下载 DMG 换包重启
+UPDATE_REPO = "Sabrina-creater/claude-pet"
+UPDATE_API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+UPDATE_PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
+
+
+def _ver_tuple(s):
+    """'v1.4.12' / '1.4.12' → (1,4,12),鲁棒解析,比较用。"""
+    nums = re.findall(r"\d+", s or "")
+    return tuple(int(x) for x in nums[:3]) if nums else (0,)
 DEFAULT_SPECIES = "realcat"    # 系统默认形象(高级猫),不可删除
 
 # 受保护的内置"个人"模型:显示在"我的模型"区,但不可删除/改名(如我的狗)
@@ -508,6 +519,10 @@ class PetApp(QObject):
     wanderChanged = Signal()          # 遛弯开关变化
     matteDone = Signal(str, str, str, bool)  # 抠图完成(key, slot, 文件名, 成败)worker→主线程
     petScaleChanged = Signal()        # 宠物显示大小(窗口缩放系数)变化
+    updateFound = Signal(str, str, str, int)  # 新版本(tag, 摘要, dmg url, 字节数)worker→主线程弹框
+    updateProgress = Signal(int)      # 更新包下载进度 0-100(worker→主线程进度条)
+    updateFailed = Signal(str)        # 下载/检查失败原因
+    updateReady = Signal(str)         # 更新包就绪(dmg 路径)→ 主线程交棒安装脚本
     firstFrame = Signal(str)          # 新表面渲出真宠物首帧(带页面 vid)→ QML 校验后切双缓冲
     reviveRequest = Signal()          # 心跳丢失(页面冻死)→ 请 QML 无缝重建自愈
     pingJS = Signal()                 # 心跳:Python → JS,JS 回 pongJS()
@@ -612,6 +627,19 @@ class PetApp(QObject):
         gapp.screenAdded.connect(self._on_screens_changed)
         gapp.screenRemoved.connect(self._on_screens_changed)
         gapp.primaryScreenChanged.connect(self._on_screens_changed)
+        # 应用内自动更新:启动 30s 后静默查一次,以后每天一次;发现新版弹框问一声
+        self._update_busy = False
+        self._update_cancel = False
+        self._update_skip = self._settings.value("update/skip", "") or ""
+        self.updateFound.connect(self._on_update_found)
+        self.updateProgress.connect(self._on_update_progress)
+        self.updateFailed.connect(self._on_update_failed)
+        self.updateReady.connect(self._on_update_ready)
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(24 * 3600 * 1000)
+        self._update_timer.timeout.connect(lambda: self._check_update(False))
+        self._update_timer.start()
+        QTimer.singleShot(30_000, lambda: self._check_update(False))
         ghost_log(f"pet start pid={os.getpid()} v{APP_VERSION}")
         self.refresh()
 
@@ -1853,6 +1881,191 @@ class PetApp(QObject):
                 ghost_log("ghost cleared by invalidateShadow (RC=阴影快照,实锤)")
         QTimer.singleShot(600, _recheck)
 
+    # ──────────── 应用内自动更新 ────────────
+
+    @Slot()
+    def checkUpdateManual(self):
+        """托盘「检查更新」:无新版也回话;忽略"跳过此版本"。"""
+        self._check_update(True)
+
+    def _check_update(self, manual):
+        if self._update_busy:
+            return
+        if not manual and getattr(self, "_locked_hidden", False):
+            return                        # 锁屏冬眠中别弹框,明天这时候再查
+        def work():
+            try:
+                import urllib.request
+                req = urllib.request.Request(UPDATE_API, headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": f"claude-pet/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=12) as r:
+                    rel = json.loads(r.read().decode("utf-8", "replace"))
+                tag = rel.get("tag_name", "") or ""
+                if _ver_tuple(tag) <= _ver_tuple(APP_VERSION):
+                    ghost_log(f"update check: {tag or '?'} <= v{APP_VERSION}, up to date")
+                    if manual:
+                        post_notification("Claude Pet", f"已是最新版本 v{APP_VERSION}", sound=False)
+                    return
+                if not manual and tag == self._update_skip:
+                    ghost_log(f"update check: {tag} skipped by user")
+                    return
+                asset = next((a for a in rel.get("assets", [])
+                              if str(a.get("name", "")).endswith(".dmg")), None)
+                if asset is None:
+                    ghost_log(f"update check: {tag} has no dmg asset")
+                    if manual:
+                        post_notification("Claude Pet", f"新版本 {tag} 没有安装包,去 Releases 页看看", sound=False)
+                    return
+                notes = (rel.get("body") or "").strip()
+                if len(notes) > 500:
+                    notes = notes[:500] + "…"
+                ghost_log(f"update available: {tag} ({int(asset.get('size', 0)) >> 20}MB)")
+                self.updateFound.emit(tag, notes,
+                                      asset.get("browser_download_url", ""),
+                                      int(asset.get("size", 0)))
+            except Exception as e:
+                ghost_log(f"update check failed: {e}")
+                if manual:
+                    post_notification("Claude Pet", "检查更新失败(网络不可达?)", sound=False)
+        threading.Thread(target=work, daemon=True, name="upd-check").start()
+
+    def _update_can_install(self):
+        """只有打包版且装在 /Applications 才自动换包;源码跑着开发时别把自己覆盖了。"""
+        return (getattr(sys, "frozen", False) or getattr(self, "_update_allow_source", False)) \
+            and Path("/Applications/Claude Pet.app").is_dir()
+
+    def _on_update_found(self, tag, notes, url, size):
+        if self._update_busy:
+            return
+        self._emit_event("update", bubble=f"发现新版本 {tag}!")
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox()
+        box.setWindowTitle("Claude Pet 更新")
+        box.setText(f"发现新版本 {tag}(当前 v{APP_VERSION})")
+        info = f"下载约 {max(1, size >> 20)}MB,更新完成后自动重启宠物。"
+        if notes:
+            info = notes + "\n\n" + info
+        box.setInformativeText(info)
+        can = self._update_can_install()
+        b_up = box.addButton("立即更新" if can else "打开下载页", QMessageBox.AcceptRole)
+        box.addButton("稍后", QMessageBox.RejectRole)
+        b_skip = box.addButton("跳过此版本", QMessageBox.DestructiveRole)
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_up:
+            if can:
+                self._start_update_download(tag, url, size)
+            else:
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(QUrl(UPDATE_PAGE))
+        elif clicked is b_skip:
+            self._update_skip = tag
+            self._settings.setValue("update/skip", tag)
+            ghost_log(f"update {tag} skipped by user")
+
+    def _start_update_download(self, tag, url, size):
+        self._update_busy = True
+        self._update_cancel = False
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QProgressDialog
+        dlg = QProgressDialog(f"正在下载 Claude Pet {tag} …", "取消", 0, 100)
+        dlg.setWindowTitle("Claude Pet 更新")
+        dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        dlg.canceled.connect(lambda: setattr(self, "_update_cancel", True))
+        self._update_dlg = dlg
+        dest = USER_MODELS_DIR.parent / "updates" / f"ClaudePet-{tag}.dmg"
+
+        def work():
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                import urllib.request
+                req = urllib.request.Request(url, headers={
+                    "User-Agent": f"claude-pet/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
+                    total = int(r.headers.get("Content-Length") or size or 0)
+                    got = 0
+                    while True:
+                        if self._update_cancel:
+                            raise RuntimeError("cancelled")
+                        chunk = r.read(1 << 18)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        if total:
+                            self.updateProgress.emit(int(got * 100 / total))
+                if total and got < total:
+                    raise RuntimeError(f"incomplete download {got}/{total}")
+                self.updateReady.emit(str(dest))
+            except Exception as e:
+                try:
+                    dest.unlink()
+                except Exception:
+                    pass
+                self.updateFailed.emit(str(e))
+        threading.Thread(target=work, daemon=True, name="upd-dl").start()
+
+    def _on_update_progress(self, pct):
+        dlg = getattr(self, "_update_dlg", None)
+        if dlg is not None:
+            dlg.setValue(pct)
+
+    def _close_update_dlg(self):
+        dlg = getattr(self, "_update_dlg", None)
+        self._update_dlg = None
+        if dlg is not None:
+            try:
+                dlg.close()
+                dlg.deleteLater()
+            except Exception:
+                pass
+
+    def _on_update_failed(self, err):
+        self._close_update_dlg()
+        self._update_busy = False
+        if "cancelled" in err:
+            ghost_log("update download cancelled")
+            self._emit_event("update", bubble="那就先不更新啦~")
+            return
+        ghost_log(f"update download failed: {err}")
+        post_notification("Claude Pet", "更新下载失败,可到 GitHub Releases 手动下载", sound=False)
+
+    def _on_update_ready(self, dmg):
+        """更新包就绪:写好安装脚本(等本进程退出→挂载→换包→去隔离→重启),交棒后退出。"""
+        self._close_update_dlg()
+        updates = USER_MODELS_DIR.parent / "updates"
+        script = updates / "install.zsh"
+        log = updates / "install.log"
+        script.write_text(f'''#!/bin/zsh
+exec >>"{log}" 2>&1
+echo "== $(date) installing {Path(dmg).name}"
+while kill -0 {os.getpid()} 2>/dev/null; do sleep 0.3; done
+MNT=$(hdiutil attach -nobrowse -readonly "{dmg}" | awk -F'\\t' '/\\/Volumes\\//{{print $NF; exit}}')
+if [ ! -d "$MNT/Claude Pet.app" ]; then
+  echo "mount/app missing (MNT=$MNT)"; open "{UPDATE_PAGE}"; exit 1
+fi
+rm -rf "/Applications/Claude Pet.app"
+ditto "$MNT/Claude Pet.app" "/Applications/Claude Pet.app"
+xattr -cr "/Applications/Claude Pet.app" || true
+hdiutil detach "$MNT" -quiet || true
+rm -f "{dmg}"
+echo "== done, relaunching"
+open "/Applications/Claude Pet.app"
+''')
+        os.chmod(script, 0o755)
+        ghost_log(f"update handing over to installer: {script}")
+        subprocess.Popen(["/bin/zsh", str(script)], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._save_pet()
+        QGuiApplication.instance().quit()
+
     def _hard_reset_window(self):
         """核弹级清除:web 层熄灭 → 原生 NSWindow 销毁重建 → 冷启动。
         任何窗口级残留(阴影快照/泄漏图层/陈旧后备缓冲)都活不过它。"""
@@ -2224,6 +2437,9 @@ def main():
     act_detect = QAction("🔍 检测白影", tray_menu)
     act_detect.triggered.connect(pet.detectGhost)
     tray_menu.addAction(act_detect)
+    act_update = QAction("⬆️ 检查更新", tray_menu)
+    act_update.triggered.connect(pet.checkUpdateManual)
+    tray_menu.addAction(act_update)
     tray_menu.addSeparator()
     act_quit = QAction("退出宠物", tray_menu)
     act_quit.triggered.connect(app.quit)
@@ -2289,6 +2505,25 @@ def main():
         QTimer.singleShot(17800, pet.surfaceStale.emit)     # 模拟轮询在冷启中途乱入
         QTimer.singleShot(26000, lambda: _lt_check("post-unlock"))
         QTimer.singleShot(28000, _lt_done)
+    if "--updatetest" in sys.argv:
+        # 自动更新端到端:把自己伪装成 0.0.1 → 手动检查 → 弹框(人点「立即更新」)→
+        # 下载最新 Release DMG → 退出交棒安装脚本 → 换包重启。源码运行也放行安装
+        globals()["APP_VERSION"] = "0.0.1"
+        pet._update_allow_source = True
+        print("[updatetest] spoofed version 0.0.1, checking…", flush=True)
+        QTimer.singleShot(2000, pet.checkUpdateManual)
+    if "--updateauto" in sys.argv:
+        # 同上但跳过弹框直接下载安装(无人值守回归):打印进度,装完自动重启新包
+        globals()["APP_VERSION"] = "0.0.1"
+        pet._update_allow_source = True
+        pet.updateFound.disconnect(pet._on_update_found)
+        pet.updateFound.connect(lambda tag, notes, url, size: (
+            print(f"[updateauto] found {tag}, downloading {size >> 20}MB…", flush=True),
+            pet._start_update_download(tag, url, size)))
+        pet.updateProgress.connect(lambda p: p % 20 == 0 and print(f"[updateauto] {p}%", flush=True))
+        pet.updateFailed.connect(lambda e: (print(f"[updateauto] FAIL {e}", flush=True), app.exit(1)))
+        pet.updateReady.connect(lambda d: print(f"[updateauto] ready {d}, handing over", flush=True))
+        QTimer.singleShot(2000, lambda: pet._check_update(True))
     if "--scaletest" in sys.argv:  # 大小调节端到端:setPetScale → 窗口按脚底锚点缩放
         def _sc_check(expect_s):
             w, e = win.width(), round(180 * expect_s)
