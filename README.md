@@ -45,10 +45,14 @@
 ## 📦 下载安装
 
 1. 到 **[Releases](../../releases)** 下载最新 `ClaudePet-*.dmg`(约 216MB,QtWebEngine 固有体量)
-2. 拖进「应用程序」
-3. 未签名应用首次打开:**右键 App → 打开 → 再点"打开"**(只需一次);或终端 `xattr -cr "/Applications/Claude Pet.app"`
+2. 把 `Claude Pet.app` 拖进「应用程序」
+3. **首次打开提示「已损坏,无法打开」?** 这是 macOS 对未公证应用的拦截(个人项目没买 $99/年的开发者账号),App 本身没坏:
+   - **双击 DMG 里附带的 `修复「已损坏」提示.command`** 即可(如果它也被拦,右键它 → 打开)
+   - 或终端执行:`xattr -cr "/Applications/Claude Pet.app"`
+   - 注意:Apple 芯片 (M1/M2/M3) 上**右键 App → 打开 是绕不过去的**,必须用上面两种方式之一
+4. 打开后宠物出现在屏幕右下角,菜单栏会有 🐱 图标。**看不到菜单栏图标?** 刘海屏 MacBook 菜单栏满了会把新图标挤掉——不影响使用,所有操作(大小/形象/退出)右键宠物都有;想找回图标就清理几个菜单栏项或用 [Ice](https://github.com/jordanbaird/Ice)/Bartender
 
-系统要求:macOS 14+(AI 抠图依赖系统 Vision"提取主体"能力;13 可运行但照片/视频抠图不可用),Apple 芯片体验最佳。会话联动需本机装有 [Claude Code](https://claude.com/claude-code)(可选,不装只影响该功能)。
+系统要求:macOS 14+(AI 抠图依赖系统 Vision"提取主体"能力;13 可运行但照片/视频抠图不可用)。当前发布包为 **Apple 芯片 (arm64)** 构建,Intel Mac 需自行从源码打包。会话联动需本机装有 [Claude Code](https://claude.com/claude-code)(可选,不装只影响该功能)。
 
 ## 🚀 三步上手
 
@@ -119,7 +123,7 @@
 - 成品约 **515MB**(QtWebEngine 固有体量),`.app` 内含 qml/web/cat.glb 与完整 Qt 运行时
 - **只能在 macOS 上构建 macOS 包,在 Windows 上构建 Windows 包**(PyInstaller 不能跨系统);本仓库当前只配了 Mac
 - 产物是 **arm64**(Apple 芯片)。Intel Mac 需在 Intel 机器上重跑构建
-- **未签名** → 对方首次打开会被 Gatekeeper 拦,需 **右键 App → 打开 → 再点"打开"**(只需一次)。或终端 `xattr -cr "/Applications/Claude Pet.app"`
+- **未签名** → 对方首次打开会被 Gatekeeper 拦(Apple 芯片上直接提示「已损坏」,右键打开也无效)。DMG 里已附带 `修复「已损坏」提示.command` 双击即修;或终端 `xattr -cr "/Applications/Claude Pet.app"`
 - 打包后仍是后台型(无 Dock 图标);退出用面板里的"退出宠物"或 `pkill -f "Claude Pet"`
 - 宠物本体(养成/3D)不依赖 claude CLI;只有"看会话/续聊"需要对方装了 Claude Code
 

@@ -23,6 +23,9 @@ from PySide6.QtCore import (Property, QFileSystemWatcher, QObject, QProcess,
                             QSettings, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
+# 必须显式导入 QtQuick:否则 engine.rootObjects()[0] 只包成 QWindow 基类,
+# 拿不到 QQuickWindow.grabWindow()(白影检测器要用)
+from PySide6.QtQuick import QQuickWindow  # noqa: F401
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 try:  # 3D 宠物需要 PySide6-Addons;缺了就退回 2D 小猫
@@ -82,7 +85,7 @@ def ghost_log(msg):
     except Exception:
         pass
 
-APP_VERSION = "1.4.10"          # 打包时 build-mac.sh 会把日期写进包名/Info.plist
+APP_VERSION = "1.4.11"          # 打包时 build-mac.sh 会把日期写进包名/Info.plist
 DEFAULT_SPECIES = "realcat"    # 系统默认形象(高级猫),不可删除
 
 # 受保护的内置"个人"模型:显示在"我的模型"区,但不可删除/改名(如我的狗)
@@ -504,9 +507,12 @@ class PetApp(QObject):
     walkChanged = Signal(bool, int)   # 遛弯状态(走/停, 方向±1)→JS 播"走路"动画/转向
     wanderChanged = Signal()          # 遛弯开关变化
     matteDone = Signal(str, str, str, bool)  # 抠图完成(key, slot, 文件名, 成败)worker→主线程
-    firstFrame = Signal()             # 新 WebEngine 表面渲出首帧 → QML 无缝切换双缓冲
+    petScaleChanged = Signal()        # 宠物显示大小(窗口缩放系数)变化
+    firstFrame = Signal(str)          # 新表面渲出真宠物首帧(带页面 vid)→ QML 校验后切双缓冲
     reviveRequest = Signal()          # 心跳丢失(页面冻死)→ 请 QML 无缝重建自愈
     pingJS = Signal()                 # 心跳:Python → JS,JS 回 pongJS()
+    hibernateReq = Signal()           # 锁屏:请 QML 熄灭整个 web 层(无表面 = 无快照可残留)
+    wakeupReq = Signal()              # 解锁:请 QML 冷启动宠物表面
 
     def __init__(self):
         super().__init__()
@@ -528,6 +534,10 @@ class PetApp(QObject):
                 self._settings.setValue("claude/path", self._claude)
         self._user_models = self._load_user_models()   # key -> {name, emoji, file, order, thumb}
         self._preferred = self._settings.value("pet/preferred", DEFAULT_SPECIES) or DEFAULT_SPECIES
+        try:
+            self._pet_scale = max(0.6, min(2.0, float(self._settings.value("pet/scale", 1.0))))
+        except Exception:
+            self._pet_scale = 1.0
         self._pet = self._load_pet()
         self._pet_json = "{}"
         self._summary = {}
@@ -624,6 +634,12 @@ class PetApp(QObject):
                 ghost_log(f"pet off-screen after display change, move to ({nx},{ny})")
                 w.setX(nx)
                 w.setY(ny)
+        if not w.isVisible():
+            # 藏着(锁屏冬眠/用户隐藏)时 reviveOnWake 必然被跳过 —— 以前这里白发一枪,
+            # 拓扑修复形同虚设。记脏标记,解锁/显示时补一枪
+            self._screens_dirty = True
+            ghost_log("display change settled -> revive deferred (window hidden)")
+            return
         ghost_log("display change settled -> full revive")
         self.surfaceStale.emit()                 # QML: order-out/in → 推尺寸 → 无缝重建
 
@@ -635,6 +651,12 @@ class PetApp(QObject):
             nc = NSWorkspace.sharedWorkspace().notificationCenter()
 
             def on_wake(note):
+                if time.time() < getattr(self, "_unlock_revive_until", 0):
+                    ghost_log(f"wake notif {note.name()} suppressed (unlock revive in flight)")
+                    return
+                if getattr(self, "_locked_hidden", False):
+                    ghost_log(f"wake notif {note.name()} ignored (locked+hidden, 解锁时冷启)")
+                    return
                 ghost_log(f"wake notif: {note.name()}")
                 self.surfaceStale.emit()
 
@@ -646,43 +668,104 @@ class PetApp(QObject):
             ]
         except Exception as e:
             ghost_log(f"wake observer setup failed: {e}")
-        # 白影最凶的触发是锁屏/解锁(合成层在锁屏期间被回收,回来糊白影)。
-        # 确定性防御:锁屏瞬间把宠物窗口整个藏掉——窗口不在场就没有表面可残留;
-        # 解锁后再显示,onVisibleChanged → reviveHard 全新重建。系统级分发通知,
-        # 比轮询快且必发;块跑在主队列(= Qt 主线程),动窗口安全。
+        # 白影最凶的触发是锁屏/解锁。确定性防御(v1.4.11 起"冬眠"方案):
+        # 锁屏瞬间先熄灭整个 web 层(hibernateReq → QML 销毁两个双缓冲槽),再藏窗、
+        # 销毁原生 NSWindow —— 锁屏/睡眠期间没有任何原生窗口/表面/阴影快照存在,
+        # 系统无从残留;渲染进程被杀也无所谓(根本没有页面)。解锁后重建原生窗口
+        # (全新 CGS window id)+ wakeup 冷启动,真宠物首帧就绪才上台面。
+        # 系统级分发通知比轮询快且必发;块跑在主队列(= Qt 主线程),动窗口安全。
         try:
             from Foundation import NSDistributedNotificationCenter, NSOperationQueue
             dc = NSDistributedNotificationCenter.defaultCenter()
             mq = NSOperationQueue.mainQueue()
-
-            def on_locked(_note):
-                ghost_log("screenIsLocked → hide pet")
-                self._locked_hidden = self._win is not None and self._win.isVisible()
-                if self._locked_hidden:
-                    self._win.setVisible(False)
-
-            def on_unlocked(_note):
-                ghost_log("screenIsUnlocked → show pet (revive via visibleChanged)")
-                if getattr(self, "_locked_hidden", False) and self._win is not None:
-                    self._locked_hidden = False
-                    QTimer.singleShot(600, lambda: self._win.setVisible(True))
-
             self._lock_observers = [
                 dc.addObserverForName_object_queue_usingBlock_(
-                    "com.apple.screenIsLocked", None, mq, on_locked),
+                    "com.apple.screenIsLocked", None, mq,
+                    lambda _n: self._do_lock_hide("notif")),
                 dc.addObserverForName_object_queue_usingBlock_(
-                    "com.apple.screenIsUnlocked", None, mq, on_unlocked),
+                    "com.apple.screenIsUnlocked", None, mq,
+                    lambda _n: self._do_unlock_show("notif")),
             ]
         except Exception as e:
             ghost_log(f"lock observer setup failed: {e}")
+
+    def _do_lock_hide(self, src):
+        """锁屏:熄灭 web 层 → 藏窗 → 销毁原生窗口。幂等(通知和轮询都会调)。"""
+        if getattr(self, "_locked_hidden", False):
+            return
+        if getattr(self, "_unlock_show_pending", False):
+            # 解锁后 600ms 内又锁上(解锁马上合盖/热角):此刻窗口还没显示,吸收掉
+            # 待执行的 show,保持冬眠 —— 否则 _show 会在锁屏状态下把窗口拉活,
+            # 整个锁屏周期都有活表面在场,冬眠防线形同虚设
+            self._unlock_show_pending = False
+            self._locked_hidden = True
+            self._unlock_revive_until = 0
+            ghost_log(f"screenIsLocked({src}) absorbed pending unlock-show → stay hibernated")
+            return
+        self._locked_hidden = self._win is not None and self._win.isVisible()
+        if not self._locked_hidden:
+            return                     # 用户本来就藏着宠物,别动
+        ghost_log(f"screenIsLocked({src}) → hibernate + hide + destroy native window")
+        self.hibernateReq.emit()       # QML 同步灭掉两个 WebEngine 槽
+        self._win.setVisible(False)
+
+        def _destroy_native():
+            # web 层拆完再销毁平台窗口;destroy 后 QWindow 保留几何/属性,show 时重建
+            if not getattr(self, "_locked_hidden", False) or self._win is None \
+                    or self._win.isVisible():
+                return                 # 已经解锁/被显示了,别拆台
+            try:
+                self._win.destroy()
+                ghost_log("native window destroyed (locked)")
+            except Exception as e:
+                ghost_log(f"native destroy failed: {e}")
+        QTimer.singleShot(250, _destroy_native)
+
+    def _do_unlock_show(self, src):
+        """解锁:重建原生窗口 → 补悬浮属性/阴影失效 → 冷启动宠物。幂等。"""
+        if not getattr(self, "_locked_hidden", False) or self._win is None:
+            return
+        self._locked_hidden = False
+        # 接下来 6s 内 wake 通知/锁屏轮询/心跳看门狗统统闭嘴:历史白影全部发生在
+        # "解锁 revive 进行中又被第二个触发源拦腰 order-out/in" 的窗口里
+        self._unlock_revive_until = time.time() + 6
+
+        def _show():
+            if not getattr(self, "_unlock_show_pending", False):
+                return                     # 已被"再锁屏"吸收,保持冬眠
+            self._unlock_show_pending = False
+            try:                           # 亡羊补牢:锁屏通知可能比标记晚到
+                import Quartz
+                d = Quartz.CGSessionCopyCurrentDictionary()
+                if bool(d and d.get("CGSSessionScreenIsLocked")):
+                    self._locked_hidden = True
+                    self._unlock_revive_until = 0
+                    ghost_log("unlock-show aborted (re-locked within 600ms), stay hibernated")
+                    return
+            except Exception:
+                pass
+            w = self._win
+            ghost_log(f"screenIsUnlocked({src}) → show (fresh native window) + wakeup")
+            w.setVisible(True)             # destroy 过,show 会重建平台窗口(新 window id)
+            apply_mac_overlay(w)           # winId 变了,悬浮属性/无阴影重新套
+            invalidate_shadow(w)
+            if getattr(self, "_screens_dirty", False):   # 锁屏期间显示器拓扑变过
+                self._screens_dirty = False
+                self._after_screens_changed()
+            self._pong = time.time()       # 页面刚冷启,心跳从零计
+            self._last_frame = time.time()
+            self.wakeupReq.emit()          # QML 冷启动:真首帧就绪才上台面
+            QTimer.singleShot(2500, lambda: self._detect_ghost("post-unlock"))
+        self._unlock_show_pending = True
+        QTimer.singleShot(600, _show)
 
     @Slot(str)
     def logGhost(self, msg):
         ghost_log(f"qml: {msg}")
 
     def _poll_screen_lock(self):
-        """锁屏/解锁、显示器息屏/唤醒都会让 WebEngine 表面残留白影。轮询这两种状态,
-        '锁→解' 或 '睡→醒' 的那一刻发 surfaceStale,让 QML 彻底重建宠物表面。"""
+        """锁屏/解锁、显示器息屏/唤醒都会让 WebEngine 表面残留白影。轮询兜底
+        (分发通知偶尔不投递):锁→藏(冬眠),解→冷启;息屏醒来才走 surfaceStale 重建。"""
         try:
             import Quartz
             d = Quartz.CGSessionCopyCurrentDictionary()
@@ -690,12 +773,24 @@ class PetApp(QObject):
             asleep = bool(Quartz.CGDisplayIsAsleep(Quartz.CGMainDisplayID()))
         except Exception:
             return
-        woke = (self._screen_locked and not locked) or \
-               (self._screen_asleep and not asleep)
-        if woke:
-            ghost_log(f"poll woke (locked {self._screen_locked}->{locked}, "
-                      f"asleep {self._screen_asleep}->{asleep})")
-            self.surfaceStale.emit()
+        if locked and not self._screen_locked:
+            self._do_lock_hide("poll")          # 幂等,通知先到就是空操作
+        elif self._screen_locked and not locked:
+            if getattr(self, "_locked_hidden", False):
+                ghost_log("poll unlock → cold start")
+                self._do_unlock_show("poll")
+            elif time.time() < getattr(self, "_unlock_revive_until", 0):
+                ghost_log("poll woke suppressed (unlock revive in flight)")
+            else:
+                ghost_log(f"poll woke (locked True->False)")
+                self.surfaceStale.emit()
+        elif self._screen_asleep and not asleep:
+            # 显示器息屏→唤醒(没锁屏):表面可能残留,重建;解锁 revive 进行中就别添乱
+            if time.time() < getattr(self, "_unlock_revive_until", 0):
+                ghost_log("poll display-wake suppressed (unlock revive in flight)")
+            elif not getattr(self, "_locked_hidden", False):
+                ghost_log(f"poll woke (asleep True->False)")
+                self.surfaceStale.emit()
         self._screen_locked = locked
         self._screen_asleep = asleep
 
@@ -754,6 +849,24 @@ class PetApp(QObject):
     def wanderEnabled(self):
         return self._wander_enabled
 
+    @Property(float, notify=petScaleChanged)
+    def petScale(self):
+        return self._pet_scale
+
+    @Slot(float)
+    def setPetScale(self, v):
+        v = max(0.6, min(2.0, round(float(v), 2)))
+        if abs(v - self._pet_scale) < 0.005:
+            return
+        self._pet_scale = v
+        self._settings.setValue("pet/scale", v)
+        self.petScaleChanged.emit()
+
+    @Slot()
+    def quitApp(self):
+        """右键菜单退出:托盘图标被刘海/整理工具挤掉时,用户仍有退出途径。"""
+        QGuiApplication.instance().quit()
+
     @Property(str, notify=petJsonChanged)
     def preferredSpecies(self):
         return self._preferred
@@ -811,7 +924,8 @@ class PetApp(QObject):
 
     def _load_pet(self):
         pet = {"species": DEFAULT_SPECIES, "hunger": 80.0, "happiness": 70.0,
-               "energy": 90.0, "xp": 0, "asleep": False, "last": time.time()}
+               "energy": 90.0, "xp": 0, "asleep": False, "manualSleep": False,
+               "last": time.time()}
         try:
             saved = json.loads(self._settings.value("pet/state", "") or "{}")
             if isinstance(saved, dict):
@@ -1258,13 +1372,15 @@ class PetApp(QObject):
             p["energy"] = _clamp100(p["energy"] - DECAY_PER_HOUR["energy"] * hours)
         sad = DECAY_PER_HOUR["happiness"] + (HUNGRY_SAD_PER_HOUR if p["hunger"] < 25 else 0)
         p["happiness"] = _clamp100(p["happiness"] - sad * hours)
-        # 睡饱自动醒;太困自动睡
-        if p["asleep"] and p["energy"] >= 99.5:
+        # 睡饱自动醒(仅限自动入睡;用户手动哄睡的只能用户叫醒,否则精力满时
+        # 刚设置睡觉,下个 3s tick 就被"睡饱"叫醒);太困自动睡
+        if p["asleep"] and p["energy"] >= 99.5 and not p.get("manualSleep"):
             p["asleep"] = False
             self._wake_grace()
             self._emit_event("wake")
         elif not p["asleep"] and p["energy"] < 8:
             p["asleep"] = True
+            p["manualSleep"] = False
             self._emit_event("sleep")
 
     def _pet_mode(self):
@@ -1322,6 +1438,7 @@ class PetApp(QObject):
     def _wake_if_asleep(self):
         if self._pet["asleep"]:
             self._pet["asleep"] = False
+            self._pet["manualSleep"] = False
             self._wake_grace()
             self._emit_event("wake")
             return True
@@ -1375,6 +1492,7 @@ class PetApp(QObject):
     def toggleSleep(self):
         p = self._pet
         p["asleep"] = not p["asleep"]
+        p["manualSleep"] = p["asleep"]
         if not p["asleep"]:
             self._wake_grace()
         self._emit_event("sleep" if p["asleep"] else "wake")
@@ -1390,10 +1508,11 @@ class PetApp(QObject):
         self._save_pet()
         self._push_pet()
 
-    @Slot()
-    def webFirstFrame(self):
-        """JS 渲出首帧(带模型)后回报 → QML 把双缓冲切到新表面。"""
-        self.firstFrame.emit()
+    @Slot(str)
+    def webFirstFrame(self, vid=""):
+        """JS 渲出真宠物首帧后回报(带页面 vid)→ QML 校验是不是正在等的新表面再切。"""
+        ghost_log(f"firstFrame vid={vid}")
+        self.firstFrame.emit(vid)
 
     @Slot()
     def pongJS(self):
@@ -1414,8 +1533,15 @@ class PetApp(QObject):
             self._last_stall_fix = now
             self._last_frame = now        # 恢复要时间,别连环触发
             self.surfaceStale.emit()
-        # ② 页面心跳:JS 冻死 → 无缝重建
+        # ② 页面心跳:JS 冻死 → 无缝重建。窗口藏着(锁屏冬眠时根本没有页面)不查:
+        # 以前整夜锁屏会每 35s 空转一次 revive,一夜白拆几百次表面
         if not self._web_seen:
+            return
+        if self._win is not None and not self._win.isVisible():
+            self._pong = now              # 挂起心跳,显示后从零计
+            return
+        if time.time() < getattr(self, "_unlock_revive_until", 0):
+            self._pong = now              # 解锁冷启动进行中,别抢戏
             return
         self.pingJS.emit()
         if now - self._pong > 35:
@@ -1633,10 +1759,123 @@ class PetApp(QObject):
 
     @Slot()
     def clearGhost(self):
-        """手动驱散透明窗口残留的'白影':触发整窗 order-out/in + 重建 WebEngine 表面。
+        """手动驱散透明窗口残留的'白影':阴影快照失效 + 整窗 order-out/in + 重建表面。
         自动清除(唤醒/解锁)偶尔漏网时的一键兜底。"""
         self.logGhost("manual clearGhost")
+        if self._win is not None:
+            invalidate_shadow(self._win)
         self.surfaceStale.emit()
+
+    @Slot()
+    def detectGhost(self):
+        """托盘"检测白影":当场比对上屏像素,检出自动修复并在 ghost.log 留证。"""
+        self._detect_ghost("manual")
+
+    def _detect_ghost(self, tag="auto"):
+        """白影自检:比对 Qt 场景图认为画了什么(grabWindow) vs 屏幕上实际合成了什么
+        (CGWindowListCreateImage)。native 有大片亮白不透明、Qt 却认为该处全透明,
+        = 窗口级残留(白影)。检出走修复梯:invalidateShadow → 原生窗口重建,
+        每步留日志 —— 若再复发,日志能直接证明残留在哪一层、哪招治好的。"""
+        w = self._win
+        if w is None or not w.isVisible():
+            return False
+        try:
+            from PySide6.QtGui import QImage
+            qt_img = w.grabWindow().convertToFormat(QImage.Format_RGBA8888)
+        except Exception as e:
+            ghost_log(f"detector({tag}): grabWindow failed: {e}")
+            return False
+        try:
+            import Quartz
+            nswin = _nswindow_of(w)
+            if nswin is None:
+                return False
+            cg = Quartz.CGWindowListCreateImage(
+                Quartz.CGRectNull, Quartz.kCGWindowListOptionIncludingWindow,
+                int(nswin.windowNumber()),
+                Quartz.kCGWindowImageBoundsIgnoreFraming
+                | Quartz.kCGWindowImageBestResolution)
+            if cg is None:
+                ghost_log(f"detector({tag}): native capture unavailable (无录屏权限?跳过)")
+                return False
+            nw, nh = Quartz.CGImageGetWidth(cg), Quartz.CGImageGetHeight(cg)
+            bpr = Quartz.CGImageGetBytesPerRow(cg)
+            buf = bytes(Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(cg)))
+        except Exception as e:
+            ghost_log(f"detector({tag}): native capture failed: {e}")
+            return False
+        qw, qh = qt_img.width(), qt_img.height()
+        if not (nw and nh and qw and qh) or len(buf) < nh * bpr:
+            return False
+        qbits = qt_img.constBits()
+        qbpr = qt_img.bytesPerLine()
+        ghost_px = total = 0
+        for ny in range(0, nh, 3):
+            qy = min(qh - 1, ny * qh // nh)
+            nrow, qrow = ny * bpr, qy * qbpr
+            for nx in range(0, nw, 3):
+                total += 1
+                o = nrow + nx * 4          # CG 默认 BGRA(premultiplied, little-endian)
+                a = buf[o + 3]
+                if a < 180:
+                    continue
+                lo = a * 85 // 100         # premultiplied:亮白 ≈ 各通道接近 alpha
+                if buf[o] < lo or buf[o + 1] < lo or buf[o + 2] < lo:
+                    continue
+                qo = qrow + min(qw - 1, nx * qw // nw) * 4
+                if qbits[qo + 3] < 40:     # Qt 认为该处全透明,native 的白从哪来的?
+                    ghost_px += 1
+        ratio = ghost_px / max(total, 1)
+        if ratio > 0.004:
+            ghost_log(f"GHOST DETECTED ({tag}) white-over-transparent "
+                      f"{ghost_px}/{total} = {ratio:.2%}")
+            if not tag.startswith("verify"):
+                self._remediate_ghost()
+            return True
+        ghost_log(f"detector({tag}) clean ({ghost_px}/{total})")
+        return False
+
+    def _remediate_ghost(self):
+        """修复梯:先无损的 invalidateShadow;复查仍在 → 原生窗口销毁重建(核弹)。"""
+        now = time.time()
+        if now - getattr(self, "_last_remediate", 0) < 60:
+            ghost_log("remediate skipped (cooldown)")
+            return
+        self._last_remediate = now
+        invalidate_shadow(self._win)
+
+        def _recheck():
+            if self._detect_ghost("verify-shadow"):
+                ghost_log("ghost survived invalidateShadow -> native window recreate")
+                self._hard_reset_window()
+                QTimer.singleShot(4000, lambda: self._detect_ghost("verify-final"))
+            else:
+                ghost_log("ghost cleared by invalidateShadow (RC=阴影快照,实锤)")
+        QTimer.singleShot(600, _recheck)
+
+    def _hard_reset_window(self):
+        """核弹级清除:web 层熄灭 → 原生 NSWindow 销毁重建 → 冷启动。
+        任何窗口级残留(阴影快照/泄漏图层/陈旧后备缓冲)都活不过它。"""
+        w = self._win
+        if w is None:
+            return
+        ghost_log("hard reset: hibernate + native destroy + cold start")
+        self.hibernateReq.emit()
+        w.setVisible(False)
+
+        def _reborn():
+            try:
+                w.destroy()
+            except Exception as e:
+                ghost_log(f"hard reset destroy failed: {e}")
+            w.setVisible(True)
+            apply_mac_overlay(w)
+            invalidate_shadow(w)
+            self._pong = time.time()
+            self._last_frame = time.time()
+            self.wakeupReq.emit()
+            ghost_log("hard reset done")
+        QTimer.singleShot(300, _reborn)
 
     @Slot()
     def configWindows(self):
@@ -1807,14 +2046,51 @@ def apply_mac_overlay(win):
             nswin.setHidesOnDeactivate_(False)   # 工具窗口默认切到别 app 会自动藏,关掉这毛病
         except Exception:
             pass
+        # 宠物窗禁用 NSWindow 阴影(白影本体):透明无边框窗口的阴影快照由 WindowServer
+        # 缓存且不会自动失效(rdar://27121204),锁屏前的白模帧会以白影贴在活内容后。
+        # QML 侧有 NoDropShadowWindowHint,这里是原生兜底(窗口重建/flag 丢失都罩住)
+        no_shadow = ""
+        if win.title() == "Claude Pet":
+            try:
+                nswin.setHasShadow_(False)
+                no_shadow = " hasShadow=NO"
+            except Exception as e:
+                ghost_log(f"setHasShadow failed: {e}")
         try:
             with open(GHOST_LOG, "a") as f:
                 f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} overlay '{win.title()}' "
-                        f"class={nswin.className()} keyOnlyIfNeeded={ok_panel}\n")
+                        f"class={nswin.className()} keyOnlyIfNeeded={ok_panel}{no_shadow}\n")
         except Exception:
             pass
     except Exception as e:
         print(f"overlay 设置失败(无碍运行): {e}", file=sys.stderr)
+
+
+def _nswindow_of(win):
+    """QWindow → NSWindow(平台窗口不存在时返回 None)。"""
+    try:
+        from ctypes import c_void_p
+        import objc
+        wid = int(win.winId())
+        if not wid:
+            return None
+        return objc.objc_object(c_void_p=c_void_p(wid)).window()
+    except Exception:
+        return None
+
+
+def invalidate_shadow(win):
+    """强制 WindowServer 丢弃本窗口缓存的阴影快照(白影一键失效)。
+    Electron 为同一缺陷专门开了 invalidateShadow() API,这里等价。"""
+    if QGuiApplication.platformName() != "cocoa":
+        return
+    try:
+        nswin = _nswindow_of(win)
+        if nswin is not None:
+            nswin.invalidateShadow()
+            ghost_log("invalidateShadow ok")
+    except Exception as e:
+        ghost_log(f"invalidateShadow failed: {e}")
 
 
 def hide_dock_icon():
@@ -1914,7 +2190,22 @@ def main():
     app.aboutToQuit.connect(pet._save_pet)
 
     # ── 菜单栏(状态栏)托盘图标 + 显示/隐藏 + 退出
+    # 刘海屏 MacBook 菜单栏放不下时图标会被系统直接挤掉(用户反馈"看不到猫咪图标"),
+    # 所以核心操作(退出/大小/形象)都在宠物右键菜单里有份,托盘只是快捷方式
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        ghost_log("system tray unavailable")
     tray_icon = QIcon(str(resource_dir() / "web" / "assets" / "tray-cat.png"))
+    if tray_icon.isNull():
+        ghost_log("tray icon png failed to load, fallback to text icon")
+        from PySide6.QtCore import Qt as _Qt
+        from PySide6.QtGui import QFont, QPainter, QPixmap
+        pm = QPixmap(36, 36)
+        pm.fill(_Qt.transparent)
+        p = QPainter(pm)
+        p.setFont(QFont("Apple Color Emoji", 26))
+        p.drawText(pm.rect(), _Qt.AlignCenter, "🐱")
+        p.end()
+        tray_icon = QIcon(pm)
     tray_icon.setIsMask(True)   # macOS template 图:自动适配深/浅色菜单栏
     tray = QSystemTrayIcon(tray_icon, app)
     tray.setToolTip("Claude Pet")
@@ -1930,6 +2221,9 @@ def main():
     act_ghost = QAction("🧹 清除白影", tray_menu)
     act_ghost.triggered.connect(pet.clearGhost)
     tray_menu.addAction(act_ghost)
+    act_detect = QAction("🔍 检测白影", tray_menu)
+    act_detect.triggered.connect(pet.detectGhost)
+    tray_menu.addAction(act_detect)
     tray_menu.addSeparator()
     act_quit = QAction("退出宠物", tray_menu)
     act_quit.triggered.connect(app.quit)
@@ -1957,6 +2251,56 @@ def main():
         QTimer.singleShot(5000, lambda: (win.setVisible(False), print("[ghost] hidden", flush=True)))
         QTimer.singleShot(20000, lambda: (win.setVisible(True), print("[ghost] shown", flush=True)))
         QTimer.singleShot(40000, app.quit)
+    if "--locktest" in sys.argv:
+        # 一键复现历史白影的完整触发序列(不用真锁屏):
+        # 杀渲染进程(睡眠死法) → 锁屏冬眠 → 解锁冷启 → 中途乱入 surfaceStale(轮询碰撞)
+        # → 像素级白影检测。PASS 条件:检测干净 + 窗口可见 + 宽度没漂移。
+        _lt = {"fail": False}
+
+        def _lt_kill_renderer():
+            import subprocess
+            pids = subprocess.run(["pgrep", "-f", "QtWebEngineProcess.*--type=renderer"],
+                                  capture_output=True, text=True).stdout.split()
+            n = 0
+            for p in pids:
+                cmd = subprocess.run(["ps", "-o", "command=", "-p", p],
+                                     capture_output=True, text=True).stdout
+                if sys.prefix in cmd:      # 只杀本进程(.venv)的渲染进程,别误伤已安装的 app
+                    os.kill(int(p), 9)
+                    n += 1
+            print(f"[locktest] killed {n} renderer(s)", flush=True)
+
+        def _lt_check(tag):
+            ghost = pet._detect_ghost(f"locktest-{tag}")
+            vis, wd = win.isVisible(), win.width()
+            ok = (not ghost) and vis and wd == round(180 * pet._pet_scale)
+            if not ok:
+                _lt["fail"] = True
+            print(f"[locktest] {tag}: ghost={ghost} visible={vis} width={wd} "
+                  f"{'OK' if ok else 'FAIL'}", flush=True)
+
+        def _lt_done():
+            print(f"[locktest] {'FAIL' if _lt['fail'] else 'PASS'}", flush=True)
+            app.exit(1 if _lt["fail"] else 0)
+        QTimer.singleShot(5000, lambda: _lt_check("baseline"))
+        QTimer.singleShot(7000, _lt_kill_renderer)          # 崩溃自愈 + firstFrame 归属测试
+        QTimer.singleShot(12000, lambda: pet._do_lock_hide("locktest"))
+        QTimer.singleShot(16000, lambda: pet._do_unlock_show("locktest"))
+        QTimer.singleShot(17800, pet.surfaceStale.emit)     # 模拟轮询在冷启中途乱入
+        QTimer.singleShot(26000, lambda: _lt_check("post-unlock"))
+        QTimer.singleShot(28000, _lt_done)
+    if "--scaletest" in sys.argv:  # 大小调节端到端:setPetScale → 窗口按脚底锚点缩放
+        def _sc_check(expect_s):
+            w, e = win.width(), round(180 * expect_s)
+            print(f"[scaletest] scale={expect_s} width={w} expect={e} "
+                  f"{'OK' if w == e else 'FAIL'}", flush=True)
+            if w != e:
+                app.exit(1)
+        QTimer.singleShot(3000, lambda: pet.setPetScale(1.5))
+        QTimer.singleShot(4000, lambda: _sc_check(1.5))
+        QTimer.singleShot(5000, lambda: pet.setPetScale(1.0))
+        QTimer.singleShot(6000, lambda: _sc_check(1.0))
+        QTimer.singleShot(7000, app.quit)
     if "--yawscan" in sys.argv:  # 扫泰迪四个朝向找正脸
         k = "user_1324c848"
         QTimer.singleShot(2000, lambda: pet.setSpecies(k))

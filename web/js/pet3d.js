@@ -7,6 +7,11 @@ import { GLTFLoader } from './GLTFLoader.js';
 
 /* global BUDDY_DATA, BUILDERS, QWebChannel, qt */
 
+// 页面身份:QML 每个 WebEngineView 实例带唯一 vid,firstFrame 回报时附上,
+// Python/QML 据此只接受"当前正在等的那个新表面"的首帧 —— 否则崩溃自动 reload 的旧页面
+// 或还在显示后备猫的半成品页面发的 firstFrame 会让双缓冲提前切换,把白模帧端上台面
+const VID = new URLSearchParams(location.search).get('vid') || '';
+
 // ──────────────────────── 每个物种的外观参数 ────────────────────────
 // color: 主色;h: 画面里的目标身高(世界单位);float: 漂浮型;ground: 影子贴地偏移
 const SPECIES_CFG = {
@@ -31,8 +36,12 @@ const canvas = document.getElementById('stage');
 canvas.addEventListener('webglcontextlost', e => {
   e.preventDefault();
   canvas.style.visibility = 'hidden';   // reload 后是新 DOM,自动恢复可见
+  try { bridgeApp && bridgeApp.logGhost('webglcontextlost vid=' + VID); } catch (err) { /* 桥未就绪 */ }
 }, false);
-canvas.addEventListener('webglcontextrestored', () => location.reload(), false);
+canvas.addEventListener('webglcontextrestored', () => {
+  try { bridgeApp && bridgeApp.logGhost('webglcontextrestored vid=' + VID + ' -> reload'); } catch (err) { /* 桥未就绪 */ }
+  location.reload();
+}, false);
 const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
 renderer.setClearColor(0x000000, 0);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -532,7 +541,9 @@ function buildGlbModel(gltf, cfg) {
   return wrap;
 }
 
-function finalizeModel(newModel, cfg) {
+function finalizeModel(newModel, cfg, speciesKey) {
+  newModel.userData.speciesKey = speciesKey || 'cat';  // 首帧回报要认"真宠物"
+  framesRendered = 0;    // 换模型后重新数帧:渲满 2 帧新模型才算首帧就绪
   // 切走动画宠物时释放它的视频/贴图(切到新动画宠物时 buildAnimPlane 已自清)
   if (!newModel.userData.isAnim) disposeAnimSet();
   // 防残影:清掉 body 里所有旧模型(切换竞态/上传时序可能留下不止一个)
@@ -589,23 +600,23 @@ function loadSpecies(species) {
   const seq = ++loadSeq;
   if (cfg.type === 'anim') {
     loadAnimSet(cfg)
-      .then(set => { if (seq === loadSeq) finalizeModel(buildAnimPlane(set, cfg), cfg); })
+      .then(set => { if (seq === loadSeq) finalizeModel(buildAnimPlane(set, cfg), cfg, species); })
       .catch(err => {
         console.error('[anim] 动画宠物加载失败,退回程序化小猫:', err);
-        if (seq === loadSeq) finalizeModel(buildProcedural('cat', SPECIES_CFG.cat), SPECIES_CFG.cat);
+        if (seq === loadSeq) finalizeModel(buildProcedural('cat', SPECIES_CFG.cat), SPECIES_CFG.cat, 'cat');
       });
     return;
   }
   if (cfg.glb) {
     new GLTFLoader().loadAsync(cfg.glb)
-      .then(gltf => { if (seq === loadSeq) finalizeModel(buildGlbModel(gltf, cfg), cfg); })
+      .then(gltf => { if (seq === loadSeq) finalizeModel(buildGlbModel(gltf, cfg), cfg, species); })
       .catch(err => {
         console.error('GLB 加载失败,退回程序化小猫:', err);
-        if (seq === loadSeq) finalizeModel(buildProcedural('cat', SPECIES_CFG.cat), SPECIES_CFG.cat);
+        if (seq === loadSeq) finalizeModel(buildProcedural('cat', SPECIES_CFG.cat), SPECIES_CFG.cat, 'cat');
       });
   } else {
     if (mixer) { mixer.stopAllAction(); mixer = null; }
-    finalizeModel(buildProcedural(species, cfg), cfg);
+    finalizeModel(buildProcedural(species, cfg), cfg, species);
   }
 }
 
@@ -919,10 +930,13 @@ function tick() {
   updateParticles(dt);
   renderer.render(scene, camera);
 
-  // —— 首帧回报:模型上场后渲满 2 帧,告诉 Python "新表面可以接管了"(双缓冲无缝切换)
-  if (!firstFrameSent && bridgeApp && ++framesRendered >= 2) {
+  // —— 首帧回报:真宠物(Python 要的那个物种)上场后渲满 2 帧,才告诉 Python
+  // "新表面可以接管了"。后备猫/半成品页面不算数 —— 否则双缓冲会提前切到
+  // 还没加载完的表面,恰逢锁屏/解锁时被系统拍进窗口快照,就是白影的定妆照
+  if (!firstFrameSent && bridgeApp && model && wantSpecies
+      && model.userData.speciesKey === wantSpecies && ++framesRendered >= 2) {
     firstFrameSent = true;
-    try { bridgeApp.webFirstFrame(); } catch (e) { /* 桥未就绪 */ }
+    try { bridgeApp.webFirstFrame(VID); } catch (e) { /* 桥未就绪 */ }
   }
 }
 
@@ -930,6 +944,7 @@ function tick() {
 let bridgeApp = null;        // QWebChannel 暴露的 petApp
 let firstFrameSent = false;  // 双缓冲切换:首帧只报一次
 let framesRendered = 0;
+let wantSpecies = null;      // Python 桥下发的目标物种;真宠物渲出来之前不报 firstFrame
 const userThumbs = {};       // key -> 是否已有缩略图
 const userIconMode = {};     // key -> 'auto'(截图) | 'emoji'(用户选了 emoji)
 
@@ -1015,6 +1030,7 @@ function applyState(json) {
   let s;
   try { s = JSON.parse(json); } catch (e) { return; }
   if (s.species) {
+    wantSpecies = s.species;           // firstFrame 只在这个物种真渲出来后才报
     if (SPECIES_CFG[s.species]) loadSpecies(s.species);
     else pendingSpecies = s.species;   // 等 registerUserModels 注册后再加载
   }

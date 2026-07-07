@@ -120,6 +120,26 @@ Rectangle {
                            color: "#ECEEF2"; font.pixelSize: 10 }
                 }
             }
+            // ⏻ 退出:菜单栏图标可能被刘海/图标整理工具挤掉,退出不能只依赖托盘
+            Rectangle {
+                width: 28; height: 28; radius: 14
+                color: qtMa.containsMouse ? "#33FF5D5D" : "#1AFFFFFF"
+                Text { anchors.centerIn: parent; text: "⏻"
+                       color: qtMa.containsMouse ? "#FF8484" : "#9BA1AC"; font.pixelSize: 13 }
+                MouseArea {
+                    id: qtMa; anchors.fill: parent; hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: petApp.quitApp()
+                }
+                Rectangle {
+                    visible: qtMa.containsMouse
+                    anchors.bottom: parent.top; anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottomMargin: 3
+                    radius: 6; color: "#E62A2D38"; implicitWidth: qtTip.implicitWidth + 12; implicitHeight: 19
+                    Text { id: qtTip; anchors.centerIn: parent; text: "退出宠物"
+                           color: "#ECEEF2"; font.pixelSize: 10 }
+                }
+            }
             Rectangle {
                 width: 28; height: 28; radius: 14
                 color: clMa.containsMouse ? "#33FFFFFF" : "#1AFFFFFF"
@@ -262,6 +282,50 @@ Rectangle {
                         }
                     }
                 }
+            }
+        }
+
+        // ── 宠物显示大小:60% ~ 200%,拖动实时生效,双击手柄回 100%
+        Text { text: "大小"; color: "#6E7480"; font.pixelSize: 11 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text { text: "🐾"; font.pixelSize: 12 }
+            Rectangle {
+                id: scaleTrack
+                Layout.fillWidth: true
+                height: 22; radius: 11; color: "#1AFFFFFF"
+                readonly property real minS: 0.6
+                readonly property real maxS: 2.0
+                readonly property real t: (petApp.petScale - minS) / (maxS - minS)
+                Rectangle {          // 已选段
+                    width: Math.max(parent.height, parent.width * parent.t)
+                    height: parent.height; radius: 11; color: "#334DA3FF"
+                }
+                Rectangle {          // 手柄
+                    x: (parent.width - width) * parent.t
+                    width: 22; height: 22; radius: 11
+                    color: scaleMa.pressed ? "#7FB6FF" : "#4DA3FF"
+                    border.width: 2; border.color: "#33FFFFFF"
+                }
+                MouseArea {
+                    id: scaleMa
+                    anchors.fill: parent; hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    function setFrom(mx) {
+                        var t = Math.max(0, Math.min(1, (mx - 11) / (width - 22)))
+                        petApp.setPetScale(scaleTrack.minS + t * (scaleTrack.maxS - scaleTrack.minS))
+                    }
+                    onPressed: function (m) { setFrom(m.x) }
+                    onPositionChanged: function (m) { if (pressed) setFrom(m.x) }
+                    onDoubleClicked: petApp.setPetScale(1.0)
+                }
+            }
+            Text {
+                text: Math.round(petApp.petScale * 100) + "%"
+                color: "#C7CBD4"; font.pixelSize: 11
+                Layout.preferredWidth: 36
+                horizontalAlignment: Text.AlignRight
             }
         }
 

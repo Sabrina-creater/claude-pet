@@ -54,13 +54,37 @@ echo "▸ 去除隔离属性 + ad-hoc 重签(改了 plist)"
 xattr -cr "$APP" || true
 codesign --force --deep -s - "$APP" 2>/dev/null || true
 
+echo "▸ 组装 DMG 内容(App +「已损坏」一键修复脚本)"
+# Apple Silicon 对下载的 ad-hoc 签名应用直接弹"已损坏,无法打开"(右键打开都无效),
+# 只有清除隔离属性(xattr)能解。DMG 里放一个双击即修的脚本,M 系列用户不用碰终端
+STAGE="dist/dmg-root"
+rm -rf "$STAGE"; mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/"
+cat > "$STAGE/修复「已损坏」提示.command" <<'FIXEOF'
+#!/bin/zsh
+# Claude Pet 是个人开源项目,未做 Apple 公证(需 $99/年开发者账号)。
+# Apple Silicon (M1/M2/M3) 首次打开下载的未公证应用会提示"已损坏,无法打开"。
+# 本脚本清除下载隔离属性后帮你打开,只需运行一次。
+APP="/Applications/Claude Pet.app"
+if [ ! -d "$APP" ]; then
+  echo "还没找到 $APP"
+  echo "请先把 Claude Pet.app 拖进「应用程序」文件夹,再运行我。"
+  read -sk1 "?按任意键关闭"
+  exit 1
+fi
+xattr -cr "$APP" && echo "✓ 已修复,正在打开 Claude Pet…" && open "$APP"
+read -sk1 "?按任意键关闭"
+FIXEOF
+chmod +x "$STAGE/修复「已损坏」提示.command"
+
 echo "▸ 打 .dmg(文件名带版本+日期)"
 DMG="dist/ClaudePet-v${VER}-${DATE}.dmg"
 rm -f "$DMG"
-hdiutil create -volname "Claude Pet v$VER" -srcfolder "$APP" -ov -format UDZO "$DMG"
+hdiutil create -volname "Claude Pet v$VER" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+rm -rf "$STAGE"
 
 echo "✓ 完成:"
 echo "   App: $APP  (v$VER, build $DATE)"
 echo "   DMG: $DMG  ($(du -sh "$DMG" | cut -f1))"
 echo
-echo "分发给别人:把 $DMG 发过去。对方拖进 Applications,首次右键→打开 绕过 Gatekeeper。"
+echo "分发给别人:把 $DMG 发过去。对方拖 App 进 Applications;弹「已损坏」就双击 DMG 里的修复脚本。"

@@ -13,6 +13,10 @@ Item {
     signal dragged(real dx, real dy)
     signal dragEnded()
 
+    // 表面身份:双缓冲两个槽各是一个实例,页面把 vid 附在 firstFrame 回报上,
+    // Main.qml 只接受"正在等的那个新表面"的首帧 —— 旧页面 reload 后再发不算数
+    readonly property string vid: "" + Date.now() + "-" + Math.floor(Math.random() * 1e6)
+
     WebChannel { id: channel }
     Component.onCompleted: channel.registerObjects({ "petApp": petApp })
 
@@ -23,11 +27,13 @@ Item {
     WebEngineView {
         id: web
         anchors.fill: parent
-        url: petApp.webUrl
+        url: petApp.webUrl + (petApp.webUrl.indexOf("?") >= 0 ? "&" : "?") + "vid=" + root.vid
         backgroundColor: "transparent"
         webChannel: channel
         onRenderProcessTerminated: function(status, code) {
+            // 睡眠期间系统会杀渲染进程,以前这里只进 console(没人看得见)——记进 ghost.log 留痕
             console.warn("WebEngine 渲染进程退出:", status, code, "→ reload")
+            petApp.logGhost("renderProcessTerminated status=" + status + " code=" + code + " vid=" + root.vid)
             reloadTimer.start()
         }
         onJavaScriptConsoleMessage: function(level, message, line, source) {
