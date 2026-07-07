@@ -288,7 +288,9 @@ Window {
     Window {
         id: petMenuWin
         objectName: "petMenuWin"
-        width: 312; height: 632
+        // 400 宽:装得下状态条右侧数值、四个投喂/互动按钮、大小百分比和标题栏全部按钮
+        // (312 时新增的 ⏻/大小行会把右缘内容挤出窗外)
+        width: 400; height: 632
         flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
         color: "transparent"
         visible: false
