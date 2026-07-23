@@ -2560,6 +2560,68 @@ def main():
                 sp.setProperty("visible", True)
         QTimer.singleShot(7000, _open_slots)
         QTimer.singleShot(14000, app.quit)
+    if "--stockdemo" in sys.argv:  # 推广实录编舞:白狗日常表演 → 现场导入柯基视频变身;打 [mark] 供后期对时间轴
+        idx = sys.argv.index("--stockdemo")
+        corgi = sys.argv[idx + 1]           # 柯基素材 mp4 路径
+        pet._wander_enabled = False          # 走位全由编舞控制
+        anim_st = {"target": None, "dir": 1}
+        tick = QTimer(win)
+        tick.setInterval(33)
+
+        def _tick_walk():
+            if anim_st["target"] is None:
+                return
+            d_ = anim_st["dir"]
+            nx = win.x() + 3 * d_
+            done = (d_ > 0 and nx >= anim_st["target"]) or (d_ < 0 and nx <= anim_st["target"])
+            win.setX(anim_st["target"] if done else nx)
+            if done:
+                anim_st["target"] = None
+                pet.walkChanged.emit(False, d_)
+        tick.timeout.connect(_tick_walk)
+        tick.start()
+
+        def walk_to(dx):
+            tx = win.x() + dx
+            anim_st["dir"] = 1 if dx > 0 else -1
+            anim_st["target"] = tx
+            pet.walkChanged.emit(True, anim_st["dir"])
+
+        def mark(name):
+            print(f"[mark] {time.time():.2f} {name}", flush=True)
+
+        WHITE_DOG = "anim_f0bba12a"          # 用户的白狗(六槽齐全)
+        holder = {}
+
+        def act(t, name, fn):
+            def run():
+                mark(name)
+                fn()
+            QTimer.singleShot(t, run)
+        act(2000, "ready", lambda: (pet._pet.__setitem__("asleep", False),
+                                    pet.setSpecies(WHITE_DOG)))
+        act(5000, "walk-right", lambda: walk_to(260))
+        act(11000, "feed", lambda: pet.feedPet("fish"))
+        act(17000, "walk-left", lambda: walk_to(-260))
+        act(23000, "sleep", pet.toggleSleep)
+        act(29000, "wake", pet.toggleSleep)
+
+        def import_corgi():
+            k = pet.createAnimPet()
+            holder["k"] = k
+            pet.importSlotAnim(k, "idle", corgi)
+            pet.importSlotAnim(k, "walk", corgi)
+
+        act(32000, "corgi-import", import_corgi)
+
+        def poll_corgi():                    # 抠图队列空了 → 柯基上场走两步
+            if pet._matte_running or pet._matte_queue:
+                QTimer.singleShot(800, poll_corgi)
+                return
+            mark("corgi-live")
+            QTimer.singleShot(2500, lambda: (mark("corgi-walk"), walk_to(240)))
+            QTimer.singleShot(9000, lambda: mark("end"))
+        QTimer.singleShot(35000, poll_corgi)
     if "--revivetest" in sys.argv:  # 白闪检测:循环开关菜单(每次关闭触发 reviveHard),外部高速连拍
         from PySide6.QtCore import QMetaObject
         menu2 = engine.rootObjects()[0].findChild(QObject, "petMenuWin")

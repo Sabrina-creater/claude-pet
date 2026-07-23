@@ -43,6 +43,11 @@ fi
 [ -e "$FW/Resources/qtwebengine_resources.pak" ] \
   || { echo "✗ WebEngine 资源缺失,包不可用"; exit 1; }
 
+echo "▸ 瘦身:剔除 DevTools 资源包(11MB) + 语言包只留中英(省 ~42MB)"
+rm -f "$FW/Resources/qtwebengine_devtools_resources.pak"
+find "$FW/Resources/qtwebengine_locales" -name "*.pak" \
+  ! -name "zh-CN.pak" ! -name "en-US.pak" -delete 2>/dev/null || true
+
 echo "▸ 写版本+日期进 Info.plist"
 PLIST="$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$PLIST" 2>/dev/null \
@@ -80,7 +85,8 @@ chmod +x "$STAGE/修复「已损坏」提示.command"
 echo "▸ 打 .dmg(文件名带版本+日期)"
 DMG="dist/ClaudePet-v${VER}-${DATE}.dmg"
 rm -f "$DMG"
-hdiutil create -volname "Claude Pet v$VER" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+# ULMO = LZMA 压缩,比 UDZO(zlib) 再小 20-30%;macOS 10.15+ 都能挂载
+hdiutil create -volname "Claude Pet v$VER" -srcfolder "$STAGE" -ov -format ULMO "$DMG"
 rm -rf "$STAGE"
 
 echo "✓ 完成:"
