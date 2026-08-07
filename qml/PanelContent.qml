@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 
-// 点宠物弹出的面板:会话列表 + 聊天页
+// 点宠物弹出的面板:Claude Code + Codex 会话管理 / 历史 / 原渠道续聊
 Rectangle {
     id: panelRoot
     signal closeRequested()
@@ -15,13 +15,15 @@ Rectangle {
     property var summary: JSON.parse(petApp.summaryJson)
     property var current: null
     property var msgs: []
+    property string providerFilter: "all"
+    property var filteredSessions: filterSessions(sessions, providerFilter)
 
     onMsgsChanged: Qt.callLater(function() { msgList.positionViewAtEnd() })
 
     function findLive(cur, list) {
         if (!cur) return null
         for (var i = 0; i < list.length; i++)
-            if (list[i].id === cur.id) return list[i]
+            if (list[i].sessionKey === cur.sessionKey) return list[i]
         return cur
     }
     property var live: findLive(current, sessions)
@@ -32,7 +34,7 @@ Rectangle {
         if (!current || !live || petApp.busy) return
         if ((live.lastActive || 0) > histStamp) {
             histStamp = live.lastActive
-            petApp.loadHistory(live.path)
+            petApp.loadHistory(live.provider, live.path)
         }
     }
 
@@ -44,13 +46,48 @@ Rectangle {
         if (s === "stalled") return "#FF7A5C"
         return "#7A7F8A"
     }
-    function stLabel(s) {
+    function stLabel(s, provider) {
         if (s === "running") return "正在干活"
-        if (s === "open_waiting") return "开着 · 等你"
-        if (s === "open_stalled") return "开着 · 可能等授权"
+        if (s === "open_waiting") return provider === "codex" ? "等你继续" : "开着 · 等你"
+        if (s === "open_stalled") return provider === "codex" ? "可能等授权" : "开着 · 可能等授权"
         if (s === "waiting") return "等你回复"
         if (s === "stalled") return "已中断"
-        return "空闲"
+        return provider === "codex" ? "最近使用" : "空闲"
+    }
+    function providerName(provider) {
+        return provider === "codex" ? "Codex" : "Claude"
+    }
+    function providerColor(provider) {
+        return provider === "codex" ? "#62D6B4" : "#D97757"
+    }
+    function providerBg(provider) {
+        return provider === "codex" ? "#2662D6B4" : "#26D97757"
+    }
+    function filterSessions(list, provider) {
+        if (provider === "all") return list
+        var out = []
+        for (var i = 0; i < list.length; i++)
+            if (list[i].provider === provider) out.push(list[i])
+        return out
+    }
+    function providerCount(provider) {
+        return summary.providers && summary.providers[provider]
+               ? summary.providers[provider] : 0
+    }
+    function terminalCount(provider) {
+        var count = 0
+        for (var i = 0; i < sessions.length; i++)
+            if (sessions[i].provider === provider && sessions[i].channel === "terminal") count++
+        return count
+    }
+    function channelAvailable(s) {
+        if (!s || s.channel !== "terminal") return true
+        return s.provider === "codex" ? petApp.codexFound : petApp.claudeFound
+    }
+    function openOrigin(s) {
+        if (!s || !channelAvailable(s)) return
+        petApp.openSession(s.provider, s.channel || "terminal", s.cwd,
+                           s.workspaceCwd || s.cwd, s.id, s.channelSessionId || "")
     }
     function toolLabel(b) {
         var inp = b.input || {}
@@ -65,13 +102,14 @@ Rectangle {
         current = s
         msgs = []
         histStamp = s.lastActive || 0
-        petApp.loadHistory(s.path)
-        Qt.callLater(function() { inputEdit.forceActiveFocus() })
+        petApp.loadHistory(s.provider, s.path)
+        if (s.provider === "claude")
+            Qt.callLater(function() { inputEdit.forceActiveFocus() })
     }
 
     function send() {
         var t = inputEdit.text.trim()
-        if (!t || petApp.busy || !live) return
+        if (!t || petApp.busy || !live || live.provider !== "claude") return
         var a = msgs.slice()
         a.push({ role: "me", text: t, tools: [] })
         msgs = a
@@ -146,7 +184,7 @@ Rectangle {
                 Layout.fillWidth: true
                 text: panelRoot.current && panelRoot.live
                       ? (panelRoot.live.title || panelRoot.live.project)
-                      : "🐾 我的 Claude 会话"
+                      : "🐾 AI 会话"
                 color: "#ECEEF2"; font.pixelSize: 15; font.bold: true
                 elide: Text.ElideRight
             }
@@ -183,12 +221,48 @@ Rectangle {
                 spacing: 8
                 Text {
                     Layout.fillWidth: true
-                    text: "开着 " + (summary.open || 0) + " 个会话 · "
-                        + (summary.running || 0) + " 个在跑 · 实时同步"
+                    text: "管理 " + (summary.open || 0) + " 个会话 · "
+                        + (summary.running || 0) + " 个在跑 · 本地同步"
                     color: "#9BA1AC"; font.pixelSize: 12
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { key: "all", name: "全部", count: summary.open || 0 },
+                            { key: "claude", name: "Claude", count: panelRoot.providerCount("claude") },
+                            { key: "codex", name: "Codex", count: panelRoot.providerCount("codex") }
+                        ]
+                        Rectangle {
+                            id: filterChip
+                            required property var modelData
+                            property bool selected: panelRoot.providerFilter === modelData.key
+                            radius: 9; height: 25
+                            implicitWidth: filterTxt.implicitWidth + 18
+                            color: selected
+                                   ? (modelData.key === "all" ? "#334B5262" : panelRoot.providerBg(modelData.key))
+                                   : (filterMa.containsMouse ? "#24FFFFFF" : "#12FFFFFF")
+                            border.width: selected ? 1 : 0
+                            border.color: modelData.key === "all" ? "#657080" : panelRoot.providerColor(modelData.key)
+                            Text {
+                                id: filterTxt; anchors.centerIn: parent
+                                text: filterChip.modelData.name + "  " + filterChip.modelData.count
+                                color: filterChip.selected && filterChip.modelData.key !== "all"
+                                       ? panelRoot.providerColor(filterChip.modelData.key) : "#B8BDC7"
+                                font.pixelSize: 10; font.bold: filterChip.selected
+                            }
+                            MouseArea {
+                                id: filterMa; anchors.fill: parent; hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: panelRoot.providerFilter = filterChip.modelData.key
+                            }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
                 Rectangle {
-                    visible: !petApp.claudeFound
+                    visible: !petApp.claudeFound && panelRoot.providerCount("claude") > 0
                     Layout.fillWidth: true
                     implicitHeight: 30; radius: 8; color: "#33FF5D5D"
                     Text {
@@ -197,11 +271,21 @@ Rectangle {
                         color: "#FFB3B3"; font.pixelSize: 11
                     }
                 }
+                Rectangle {
+                    visible: !petApp.codexFound && panelRoot.terminalCount("codex") > 0
+                    Layout.fillWidth: true
+                    implicitHeight: 30; radius: 8; color: "#3362D6B4"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "⚠️ 未找到 codex 命令,终端跳转不可用"
+                        color: "#A9F0DC"; font.pixelSize: 11
+                    }
+                }
                 ListView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true; spacing: 8
-                    model: panelRoot.sessions
+                    model: panelRoot.filteredSessions
                     delegate: Rectangle {
                         id: card
                         required property var modelData
@@ -212,37 +296,70 @@ Rectangle {
 
                         Column {
                             id: cardCol
+                            z: 1
                             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
                             spacing: 5
                             RowLayout {
                                 width: parent.width
                                 spacing: 6
                                 Rectangle { width: 8; height: 8; radius: 4; color: panelRoot.stColor(card.modelData.status) }
+                                Rectangle {
+                                    radius: 5; color: panelRoot.providerBg(card.modelData.provider)
+                                    implicitWidth: providerTxt.implicitWidth + 10; implicitHeight: 17
+                                    Text {
+                                        id: providerTxt; anchors.centerIn: parent
+                                        text: panelRoot.providerName(card.modelData.provider)
+                                        color: panelRoot.providerColor(card.modelData.provider)
+                                        font.pixelSize: 9; font.bold: true
+                                    }
+                                }
                                 Text {
                                     text: card.modelData.project
                                     color: "#ECEEF2"; font.pixelSize: 13; font.bold: true
                                     elide: Text.ElideRight
-                                    Layout.maximumWidth: 120
-                                }
-                                Rectangle {
-                                    visible: !!card.modelData.branch
-                                    radius: 5; color: "#1AFFFFFF"
-                                    implicitWidth: brTxt.implicitWidth + 10; implicitHeight: 16
-                                    Text { id: brTxt; anchors.centerIn: parent; text: "⎇ " + card.modelData.branch; color: "#9BA1AC"; font.pixelSize: 9 }
-                                }
-                                Rectangle {
-                                    visible: !!card.modelData.host
-                                    radius: 5; color: "#264DA3FF"
-                                    implicitWidth: hostTxt.implicitWidth + 10; implicitHeight: 16
-                                    Text { id: hostTxt; anchors.centerIn: parent; text: card.modelData.host; color: "#9BC7FF"; font.pixelSize: 9 }
+                                    Layout.maximumWidth: 118
                                 }
                                 Item { Layout.fillWidth: true }
                                 Text {
-                                    text: panelRoot.stLabel(card.modelData.status)
+                                    text: panelRoot.stLabel(card.modelData.status, card.modelData.provider)
                                     color: panelRoot.stColor(card.modelData.status)
                                     font.pixelSize: 11
                                 }
                                 Text { text: card.modelData.ago; color: "#6E7480"; font.pixelSize: 11 }
+                            }
+                            Row {
+                                visible: !!card.modelData.model || !!card.modelData.branch || !!card.modelData.channelName
+                                width: parent.width; spacing: 5
+                                Rectangle {
+                                    visible: !!card.modelData.model
+                                    radius: 5; color: "#1AFFFFFF"
+                                    width: Math.min(modelTxt.implicitWidth + 10, 126); height: 17
+                                    Text {
+                                        id: modelTxt; anchors.centerIn: parent; width: parent.width - 10
+                                        text: card.modelData.model || ""; color: "#B5BAC5"; font.pixelSize: 9
+                                        elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter
+                                    }
+                                }
+                                Rectangle {
+                                    visible: !!card.modelData.branch
+                                    radius: 5; color: "#1AFFFFFF"
+                                    width: Math.min(brTxt.implicitWidth + 10, 112); height: 17
+                                    Text {
+                                        id: brTxt; anchors.centerIn: parent; width: parent.width - 10
+                                        text: "⎇ " + (card.modelData.branch || ""); color: "#9BA1AC"; font.pixelSize: 9
+                                        elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter
+                                    }
+                                }
+                                Rectangle {
+                                    visible: !!card.modelData.channelName
+                                    radius: 5; color: "#264DA3FF"
+                                    implicitWidth: hostTxt.implicitWidth + 10; height: 17
+                                    Text {
+                                        id: hostTxt; anchors.centerIn: parent
+                                        text: (card.modelData.channelName || "") + "  ↗"
+                                        color: "#9BC7FF"; font.pixelSize: 9; font.bold: true
+                                    }
+                                }
                             }
                             Text {
                                 width: parent.width
@@ -283,17 +400,46 @@ Rectangle {
                                 text: "▸ " + (card.modelData.todo ? card.modelData.todo.active : "")
                                 color: "#FF9F43"; font.pixelSize: 11; elide: Text.ElideRight
                             }
+                            RowLayout {
+                                width: parent.width
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: card.modelData.channelHint || "打开原会话"
+                                    color: panelRoot.channelAvailable(card.modelData) ? "#7189A9" : "#805F63"
+                                    font.pixelSize: 9; elide: Text.ElideRight
+                                }
+                                Rectangle {
+                                    radius: 7
+                                    color: historyMa.containsMouse ? "#334DA3FF" : "#1AFFFFFF"
+                                    implicitWidth: historyTxt.implicitWidth + 14; implicitHeight: 20
+                                    Text {
+                                        id: historyTxt; anchors.centerIn: parent
+                                        text: "记录"; color: "#B9C1CE"; font.pixelSize: 9
+                                    }
+                                    MouseArea {
+                                        id: historyMa; anchors.fill: parent; hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: function(mouse) {
+                                            mouse.accepted = true
+                                            panelRoot.openChat(card.modelData)
+                                        }
+                                    }
+                                }
+                            }
                         }
                         MouseArea {
                             id: cardMa
                             anchors.fill: parent
                             hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: panelRoot.openChat(card.modelData)
+                            enabled: panelRoot.channelAvailable(card.modelData)
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+                            onClicked: panelRoot.openOrigin(card.modelData)
                         }
-                        // 从列表移除(隐藏)这个会话 —— 不动 Claude 的文件
+                        // 从列表移除(隐藏)这个会话 —— 不动任一 AI 的文件
                         Rectangle {
                             visible: cardMa.containsMouse || rmMa.containsMouse || coMa.containsMouse
+                                     || historyMa.containsMouse
                             anchors { top: parent.top; right: parent.right; margins: 6 }
                             width: 20; height: 20; radius: 10
                             color: rmMa.containsMouse ? "#FF5D5D" : "#33FFFFFF"
@@ -302,12 +448,14 @@ Rectangle {
                             MouseArea {
                                 id: rmMa; anchors.fill: parent; hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: petApp.hideSession(card.modelData.id)
+                                onClicked: petApp.hideSession(card.modelData.sessionKey)
                             }
                         }
-                        // 关闭会话(结束进程)—— 真正停掉那个 claude
+                        // Claude 能按 sid 安全结束独立进程;Codex 多会话共享后台,不显示此按钮。
                         Rectangle {
-                            visible: cardMa.containsMouse || rmMa.containsMouse || coMa.containsMouse
+                            visible: card.modelData.closable === true
+                                     && (cardMa.containsMouse || rmMa.containsMouse || coMa.containsMouse
+                                         || historyMa.containsMouse)
                             anchors { top: parent.top; right: parent.right; topMargin: 6; rightMargin: 32 }
                             width: 20; height: 20; radius: 10
                             color: coMa.containsMouse ? "#FF9F43" : "#33FFFFFF"
@@ -317,6 +465,7 @@ Rectangle {
                                 id: coMa; anchors.fill: parent; hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
+                                    closePop.targetProvider = card.modelData.provider
                                     closePop.targetKey = card.modelData.id
                                     closePop.targetName = card.modelData.title || card.modelData.project
                                     closePop.running = (card.modelData.status === "running")
@@ -326,9 +475,11 @@ Rectangle {
                         }
                     }
                     Text {
-                        visible: panelRoot.sessions.length === 0
+                        visible: panelRoot.filteredSessions.length === 0
                         anchors.centerIn: parent
-                        text: "😴 当前没有开着的 Claude 会话\n去开个工吧"
+                        text: panelRoot.providerFilter === "all"
+                              ? "😴 最近没有 Claude 或 Codex 会话\n去开个工吧"
+                              : "这个来源暂时没有会话"
                         color: "#6E7480"; font.pixelSize: 13
                         horizontalAlignment: Text.AlignHCenter
                         lineHeight: 1.4
@@ -336,7 +487,7 @@ Rectangle {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    Text { text: "开/关会话实时同步"; color: "#565B66"; font.pixelSize: 10 }
+                    Text { text: "Claude 实时 · Codex 最近 48 小时"; color: "#565B66"; font.pixelSize: 10 }
                     Item { Layout.fillWidth: true }
                     Text {
                         visible: (panelRoot.summary.hidden || 0) > 0
@@ -373,24 +524,44 @@ Rectangle {
                         width: 8; height: 8; radius: 4
                         color: panelRoot.live ? panelRoot.stColor(panelRoot.live.status) : "#777"
                     }
+                    Rectangle {
+                        visible: !!panelRoot.live
+                        radius: 5
+                        color: panelRoot.live ? panelRoot.providerBg(panelRoot.live.provider) : "transparent"
+                        implicitWidth: detailProviderTxt.implicitWidth + 10; implicitHeight: 18
+                        Text {
+                            id: detailProviderTxt; anchors.centerIn: parent
+                            text: panelRoot.live ? panelRoot.providerName(panelRoot.live.provider) : ""
+                            color: panelRoot.live ? panelRoot.providerColor(panelRoot.live.provider) : "#999"
+                            font.pixelSize: 9; font.bold: true
+                        }
+                    }
                     Text {
                         Layout.fillWidth: true
                         text: panelRoot.live
-                              ? panelRoot.stLabel(panelRoot.live.status) + " · " + panelRoot.live.project
+                              ? panelRoot.stLabel(panelRoot.live.status, panelRoot.live.provider)
+                                + " · " + panelRoot.live.project
                                 + (panelRoot.live.branch ? " ⎇ " + panelRoot.live.branch : "")
+                                + (panelRoot.live.model ? " · " + panelRoot.live.model : "")
                               : ""
                         color: "#9BA1AC"; font.pixelSize: 11
                         elide: Text.ElideRight
                     }
                     Rectangle {
                         radius: 8
-                        color: termMa.containsMouse ? "#33FFFFFF" : "#1AFFFFFF"
-                        implicitWidth: termTxt.implicitWidth + 14; implicitHeight: 22
-                        Text { id: termTxt; anchors.centerIn: parent; text: "⌘ 在终端打开"; color: "#C7CBD4"; font.pixelSize: 10 }
+                        color: originMa.containsMouse ? "#334DA3FF" : "#1AFFFFFF"
+                        implicitWidth: originTxt.implicitWidth + 14; implicitHeight: 22
+                        opacity: panelRoot.channelAvailable(panelRoot.live) ? 1 : 0.5
+                        Text {
+                            id: originTxt; anchors.centerIn: parent
+                            text: "↗ " + (panelRoot.live ? panelRoot.live.channelName : "原会话")
+                            color: "#C7CBD4"; font.pixelSize: 10
+                        }
                         MouseArea {
-                            id: termMa; anchors.fill: parent; hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: if (panelRoot.live) petApp.openTerminal(panelRoot.live.cwd, panelRoot.live.id)
+                            id: originMa; anchors.fill: parent; hoverEnabled: true
+                            enabled: panelRoot.channelAvailable(panelRoot.live)
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+                            onClicked: panelRoot.openOrigin(panelRoot.live)
                         }
                     }
                 }
@@ -454,7 +625,7 @@ Rectangle {
                 }
 
                 RowLayout {
-                    visible: petApp.busy
+                    visible: petApp.busy && !!panelRoot.live && panelRoot.live.provider === "claude"
                     Layout.fillWidth: true
                     spacing: 6
                     Text {
@@ -487,12 +658,15 @@ Rectangle {
                     implicitHeight: 28; radius: 8; color: "#2641D98D"
                     Text {
                         anchors.centerIn: parent
-                        text: "⏳ 会话正在别处干活,等它停下来再插话"
+                        text: panelRoot.live && panelRoot.live.provider === "codex"
+                              ? "⏳ Codex 正在别处干活,建议等本轮完成再续聊"
+                              : "⏳ 会话正在别处干活,等它停下来再插话"
                         color: "#8FE6BC"; font.pixelSize: 11
                     }
                 }
                 Rectangle {
                     visible: !!(panelRoot.live && panelRoot.live.live === true
+                                && panelRoot.live.provider === "claude"
                                 && panelRoot.live.status !== "running" && !petApp.busy)
                     Layout.fillWidth: true
                     implicitHeight: 28; radius: 8; color: "#26FFC44D"
@@ -504,6 +678,35 @@ Rectangle {
                 }
 
                 Rectangle {
+                    visible: !!panelRoot.live && panelRoot.live.provider === "codex"
+                    Layout.fillWidth: true
+                    implicitHeight: 48; radius: 12
+                    color: codexTermMa.containsMouse ? "#3362D6B4" : "#2262D6B4"
+                    border.width: 1; border.color: "#5262D6B4"
+                    opacity: panelRoot.channelAvailable(panelRoot.live) ? 1 : 0.5
+                    RowLayout {
+                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
+                        Text { text: "◎"; color: "#62D6B4"; font.pixelSize: 16; font.bold: true }
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 1
+                            Text {
+                                text: "在" + (panelRoot.live ? panelRoot.live.channelName : "原渠道") + "继续 Codex"
+                                color: "#DDF9F1"; font.pixelSize: 12; font.bold: true
+                            }
+                            Text { text: "直达原会话，不丢上下文和工作目录"; color: "#86BFAF"; font.pixelSize: 9 }
+                        }
+                        Text { text: "↗"; color: "#A9F0DC"; font.pixelSize: 13 }
+                    }
+                    MouseArea {
+                        id: codexTermMa; anchors.fill: parent; hoverEnabled: true
+                        enabled: panelRoot.channelAvailable(panelRoot.live)
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panelRoot.openOrigin(panelRoot.live)
+                    }
+                }
+
+                Rectangle {
+                    visible: !!panelRoot.live && panelRoot.live.provider === "claude"
                     Layout.fillWidth: true
                     radius: 14
                     color: "#23252E"
@@ -546,6 +749,7 @@ Rectangle {
                     }
                 }
                 RowLayout {
+                    visible: !!panelRoot.live && panelRoot.live.provider === "claude"
                     Layout.fillWidth: true
                     spacing: 8
                     Rectangle {
@@ -585,6 +789,7 @@ Rectangle {
     // 关闭会话确认弹层(结束进程)
     Rectangle {
         id: closePop
+        property string targetProvider: "claude"
         property string targetKey: ""
         property string targetName: ""
         property bool running: false
@@ -617,7 +822,10 @@ Rectangle {
                     Text { anchors.centerIn: parent; text: "结束进程"; color: "white"; font.pixelSize: 12; font.bold: true }
                     MouseArea { id: cokMa; anchors.fill: parent; hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: { petApp.closeSession(closePop.targetKey); closePop.visible = false } }
+                        onClicked: {
+                            petApp.closeSession(closePop.targetProvider, closePop.targetKey)
+                            closePop.visible = false
+                        } }
                 }
             }
         }

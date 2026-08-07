@@ -6,7 +6,7 @@
 
 > A macOS desktop pet that lives above all your windows — feed it, walk it, turn your own
 > pet's photos/videos into its skin via fully-offline AI matting (Apple Vision framework),
-> and watch it react to your Claude Code sessions. PySide6 + QML + three.js in QtWebEngine.
+> and watch it react to your Claude Code and Codex sessions. PySide6 + QML + three.js in QtWebEngine.
 >
 > **Not affiliated with or endorsed by Anthropic.** "Claude" is a trademark of Anthropic PBC;
 > this is a community project that merely talks to your locally installed Claude Code CLI.
@@ -14,9 +14,9 @@
 
 ## ✨ 能干什么
 
-| 🐶 你家宠物本尊上桌面 | 🍗 养成互动 | 🤖 Claude Code 联动 |
+| 🐶 你家宠物本尊上桌面 | 🍗 养成互动 | 🤖 Claude Code + Codex 联动 |
 |---|---|---|
-| 拍照/拍段视频 → **本地 AI 抠图**(系统 Vision 框架,离线、免费、不排队)→ 变成会呼吸、走路、吃饭、睡觉的桌宠 | 投喂 / 摸摸 / 玩球 / 睡觉 / 🚶遛弯,攒经验升级;饿了会喊你 | 会话在跑时头顶转 ⚙️,干完活撒花庆祝,**等你回复时蹦跶 + 系统通知**;点宠物直接续聊 |
+| 拍照/拍段视频 → **本地 AI 抠图**(系统 Vision 框架,离线、免费、不排队)→ 变成会呼吸、走路、吃饭、睡觉的桌宠 | 投喂 / 摸摸 / 玩球 / 睡觉 / 🚶遛弯,攒经验升级;饿了会喊你 | 统一管理 Claude/Codex 会话与模型;在跑时头顶转 ⚙️,干完活撒花,**等你回复时蹦跶 + 系统通知**;识别 App / VS Code / 终端并直达原会话 |
 
 <p align="center">
   <img src="docs/menu.png" width="330" alt="喂养菜单"/><br/>
@@ -29,7 +29,7 @@
     <td align="center"><img src="docs/slots.png" width="330" alt="动画宠物活动槽编辑器"/></td>
   </tr>
   <tr>
-    <td align="center" width="360"><sub><b>点宠物 → 我的 Claude 会话</b>:谁在干活、谁在等你回复,实时同步;点进去看历史、直接续聊、一键关会话</sub></td>
+    <td align="center" width="360"><sub><b>点宠物 → AI 会话</b>:Claude/Codex 按来源筛选,模型、状态和打开渠道一眼可见;点击卡片直达 App / VS Code / 终端中的原会话</sub></td>
     <td align="center" width="360"><sub><b>🎬 动画宠物 · 活动槽编辑器</b>:六个动作逐槽上传照片/视频,本地 AI 抠图自动透明,✅ 实时标记进度</sub></td>
   </tr>
 </table>
@@ -53,22 +53,22 @@
 4. 打开后宠物出现在屏幕右下角,菜单栏会有 🐱 图标。**看不到菜单栏图标?** 刘海屏 MacBook 菜单栏满了会把新图标挤掉——不影响使用,所有操作(大小/形象/退出)右键宠物都有;想找回图标就清理几个菜单栏项或用 [Ice](https://github.com/jordanbaird/Ice)/Bartender
 5. 以后有新版会**自动提示更新**(每天静默检查一次 GitHub Releases,一键下载换包重启);也可托盘「⬆️ 检查更新」手动查
 
-系统要求:macOS 14+(AI 抠图依赖系统 Vision"提取主体"能力;13 可运行但照片/视频抠图不可用)。当前发布包为 **Apple 芯片 (arm64)** 构建,Intel Mac 需自行从源码打包。会话联动需本机装有 [Claude Code](https://claude.com/claude-code)(可选,不装只影响该功能)。
+系统要求:macOS 14+(AI 抠图依赖系统 Vision"提取主体"能力;13 可运行但照片/视频抠图不可用)。当前发布包为 **Apple 芯片 (arm64)** 构建,Intel Mac 需自行从源码打包。会话联动按需识别本机的 [Claude Code](https://claude.com/claude-code) 和/或 Codex CLI(都可选,不装不影响桌宠本体)。
 
 ## 🚀 三步上手
 
 1. **右键宠物** → 喂养菜单(单击 = 会话面板,双击 = 摸摸,拖动 = 挪位置)
 2. 「我的模型」→ **🎬 动画宠物** → 按提示给各活动槽上传你家宠物的照片/视频(jpg/heic/mp4/mov/gif 都行,自动抠图秒级生效;方向不对点 ↻)
-3. 开着 **🚶 遛弯**,它会自己在屏幕上散步;写代码时它盯着你的 Claude Code 会话
+3. 开着 **🚶 遛弯**,它会自己在屏幕上散步;写代码时它同时盯着你的 Claude Code / Codex 会话
 
 ---
 
-住在你桌面上的 **3D 宠物**:18 种形象可换、可喂养、会对 Claude Code 会话有反应。
+住在你桌面上的 **3D 宠物**:18 种形象可换、可喂养、会对 Claude Code / Codex 会话有反应。
 
 ## 它会干什么
 
 - **3D 本体**:Three.js 渲染的卡通宠物,转头看你的鼠标、呼吸、眨眼、随机东张西望;翅膀/触手等部件有各自的小动作
-- **看会话**:角标 = 最近 48 小时会话数;Claude 在干活时它头顶转 ⚙️ 陪你"上班",干完活会跳起来转圈撒彩带(还涨经验),有会话等你时它会蹦跶提醒(角标变红)
+- **看会话**:Claude 活会话 + Codex 最近 48 小时未归档会话统一显示,可按来源筛选并查看实际模型和 App / VS Code / 终端渠道;点击卡片会先定位所属 VS Code 工作空间再回到原会话,「记录」按钮留在宠物内看只读历史;AI 在干活时它头顶转 ⚙️ 陪你"上班",干完活会跳起来转圈撒彩带(还涨经验),有会话等你时它会蹦跶提醒(角标变红)
 - **能喂养**:饱食🍗 / 心情💗 / 精力⚡ 三条状态随时间衰减(关掉 App 也在掉,封顶 24h),喂食、抚摸、玩毛线球、睡觉都会影响数值;攒经验升级
 - **会说话**:吃饱了、饿了、被摸了、干完活了……头顶冒中文气泡
 
@@ -76,7 +76,7 @@
 
 | 动作 | 效果 |
 |---|---|
-| 单击宠物 | 会话面板(状态/Todo 进度/续聊,同旧版) |
+| 单击宠物 | 会话面板(状态/Todo 进度/渠道识别/原会话跳转) |
 | **右键宠物** | **喂养菜单**:状态条、投喂(小鱼干/苹果/蛋糕/咖啡)、摸摸/玩球/睡觉/**🚶遛弯**、形象切换、**➕ 上传 .glb 模型**、**🎬 创建动画宠物** |
 | 双击宠物 | 摸摸(冒爱心,心情+) |
 | 拖动 | 移动位置(自动记住) |
@@ -126,18 +126,18 @@
 - 产物是 **arm64**(Apple 芯片)。Intel Mac 需在 Intel 机器上重跑构建
 - **未签名** → 对方首次打开会被 Gatekeeper 拦(Apple 芯片上直接提示「已损坏」,右键打开也无效)。DMG 里已附带 `修复「已损坏」提示.command` 双击即修;或终端 `xattr -cr "/Applications/Claude Pet.app"`
 - 打包后仍是后台型(无 Dock 图标);退出用面板里的"退出宠物"或 `pkill -f "Claude Pet"`
-- 宠物本体(养成/3D)不依赖 claude CLI;只有"看会话/续聊"需要对方装了 Claude Code
+- 宠物本体(养成/3D)不依赖任何 AI CLI;只有终端来源的恢复需要对应 CLI,App / VS Code 来源走客户端深链
 
 资源定位:`pet.py` 的 `resource_dir()` 在打包后走 `sys._MEIPASS`,直跑时走脚本目录;打包配置见 `claude-pet.spec`。
 
 ## 架构
 
 ```
-pet.py                  PySide6:会话扫描、养成状态机(衰减/持久化)、续聊子进程
+pet.py                  PySide6:Claude/Codex 会话扫描、养成状态机、原渠道跳转
 qml/Main.qml            悬浮窗 + 气泡 + 面板/菜单窗口管理
 qml/Pet3DBody.qml       透明 WebEngineView + 鼠标交互(单击/双击/右键/拖动)
 qml/PetMenu.qml         喂养菜单(右键)
-qml/PanelContent.qml    会话列表 + 聊天页
+qml/PanelContent.qml    多 AI 会话筛选 + 渠道标签 + 历史 / 原会话跳转
 qml/PetBody.qml         2D 后备小猫(无 WebEngine 时)
 web/index.html          Three.js 宿主页(透明背景)
 web/js/pet3d.js         渲染层:18 宠物加载归一化、IBL 三点光、看鼠标转头、
@@ -171,13 +171,17 @@ Python ↔ JS 走 QWebChannel:`petJson` 属性(状态)+ `petEvent` 信号(互动
 | 来源 | 用途 |
 |---|---|
 | `~/.claude/projects/*/*.jsonl` | 会话 transcript → 状态 / 标题 / Todo 进度 / 聊天历史 |
-| `~/.claude/sessions/<pid>.json` | 活着的 claude 进程 → 哪些会话"开着"、在终端还是桌面端 |
+| `~/.claude/sessions/<pid>.json` | 活着的 claude 进程 → 哪些会话"开着"、来源是 Claude App / VS Code / 终端 |
+| `~/Library/Application Support/Claude/claude-code-sessions/` | Claude App 本地会话 ID 映射 → 精确打开 App 原会话 |
+| `~/.codex/state_*.sqlite` | Codex 官方本地会话索引 → 标题 / 项目 / 模型 / 分支 / 最近活动(只读连接) |
+| `~/.codex/sessions/**/*.jsonl` | Codex rollout → 运行状态 / 最终回复 / 历史(只读) |
 
 状态判定规则:
 - transcript 15 秒内有写入 → **正在干活**
 - 进程活着但没在写 → **开着 · 等你**(最后停在工具调用上则提示**可能等授权**)
 - 进程已退出:最后一条是 Claude 的回复 → **等你回复**;停在工具调用/你的消息上 → **已中断**
 - 超过 2 小时没动静 → **空闲**
+- Codex 以 `task_started/task_complete` 判定运行/完成;已结束会话按索引真实时间降级为空闲,不受迁移任务批量 touch 干扰
 
 ## 聊天页注意
 
@@ -186,6 +190,8 @@ Python ↔ JS 走 QWebChannel:`petJson` 属性(状态)+ `petEvent` 信号(互动
 - 在桌面端/终端开着的会话可以发,但对方界面不会实时刷新(会有黄条提醒)
 - "自动同意文件编辑" = `--permission-mode acceptEdits`;不开的话,需要权限的操作会被拒绝
 - 某些情况下续聊会 fork 出新 session id,宠物会自动跟过去
+- 会话卡片按真实来源显示 **Claude App / Codex App / VS Code / 终端**;点击后用各客户端会话深链直达,终端来源执行对应 CLI 的 resume
+- Codex 历史在面板内只读;点卡片旁的「记录」查看,不会写入 Codex 数据
 
 ## 窗口行为
 
@@ -207,4 +213,4 @@ Python ↔ JS 走 QWebChannel:`petJson` 属性(状态)+ `petEvent` 信号(互动
 [NOTICE.md](NOTICE.md) 与 [web/assets/README.md](web/assets/README.md)。
 高级猫/我的狗两个模型因许可与隐私不入库,缺失时自动退回程序化形象,不影响运行。
 
-隐私:会话功能只读 `~/.claude` 本地文件、抠图走 macOS 系统框架,全程无网络请求、无遥测。
+隐私:会话功能只读 `~/.claude` / `~/.codex` 本地文件(含 Codex SQLite 的只读连接)、抠图走 macOS 系统框架;除应用更新检查外无遥测。

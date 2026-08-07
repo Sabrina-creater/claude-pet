@@ -5,7 +5,7 @@
 **Turn your real pet into a desktop companion.** Snap a photo or a short video — fully-offline
 AI matting (Apple's Vision framework, the same tech behind "lift subject" in Photos) cuts your
 pet out and puts it on your Mac desktop, where it breathes, walks around, eats, sleeps — and
-watches your [Claude Code](https://claude.com/claude-code) sessions work.
+watches both [Claude Code](https://claude.com/claude-code) and Codex sessions work.
 
 > **Not affiliated with or endorsed by Anthropic.** "Claude" is a trademark of Anthropic PBC.
 > This community project only talks to the Claude Code CLI you already have installed;
@@ -19,10 +19,10 @@ watches your [Claude Code](https://claude.com/claude-code) sessions work.
   chroma-keyed automatically instead.
 - 🚶 **Desktop wandering** — the pet strolls across your screen on its own, playing its walk
   animation and turning around; it pauses while you drag it or when it falls asleep.
-- 🤖 **Claude Code integration** (optional) — a gear spins over its head while a session is
-  running; it celebrates with confetti when work finishes; it hops and sends a notification
-  when Claude is waiting for your reply. Click the pet to see all sessions and continue any
-  conversation right from the panel.
+- 🤖 **Claude Code + Codex session manager** (optional) — one local view for both providers,
+  with provider filters, the actual model, live status, history, and originating channel.
+  Click a card to focus its original VS Code workspace and reopen the exact session in Claude/Codex App, VS Code, or Terminal. The pet spins
+  a gear while AI is working, celebrates when work finishes, and notifies you when it needs you.
 - 🍗 **Tamagotchi-style care** — feed it, pet it, play ball, put it to sleep; hunger / mood /
   energy decay over time and it levels up with XP.
 - 🖼 **3D models too** — ships with rigged fox & parrot; import your own `.glb/.gltf`
@@ -38,7 +38,7 @@ watches your [Claude Code](https://claude.com/claude-code) sessions work.
     <td align="center"><img src="docs/slots.png" width="330" alt="activity-slot editor"/></td>
   </tr>
   <tr>
-    <td align="center" width="360"><sub><b>Click the pet → session panel</b>: see which Claude sessions are running / waiting for you, in real time; continue chats inline</sub></td>
+    <td align="center" width="360"><sub><b>Click the pet → AI sessions</b>: filter Claude/Codex, see model, status, and channel, then jump back to the exact App, VS Code, or Terminal session</sub></td>
     <td align="center" width="360"><sub><b>🎬 Activity-slot editor</b>: one photo/video per action, matted on-device with live ✅ progress</sub></td>
   </tr>
 </table>
@@ -52,8 +52,8 @@ watches your [Claude Code](https://claude.com/claude-code) sessions work.
    (one time only), or run `xattr -cr "/Applications/Claude Pet.app"`
 
 Requirements: macOS 14+ (AI matting uses the system Vision subject-lift API; macOS 13 runs
-but without photo/video matting). Apple Silicon recommended. Claude Code is optional and only
-needed for the session-watching features.
+but without photo/video matting). Apple Silicon recommended. Claude Code and Codex CLI are
+independently optional; neither is required for the desktop-pet features.
 
 ## Quick start
 
@@ -74,9 +74,9 @@ PyInstaller misplacing QtWebEngine's Helpers/Resources inside the framework bund
 
 ## Privacy
 
-Everything runs locally. The session panel only **reads** `~/.claude/projects/*.jsonl`
-transcripts on your disk; matting runs on the Apple Neural Engine via the Vision framework.
-The app makes zero network requests.
+Everything session-related runs locally. The panel only **reads** Claude files under `~/.claude`
+and Codex's local read-only index/rollouts under `~/.codex`; matting runs through Apple's Vision
+framework. There is no telemetry (the only routine network call is the GitHub release update check).
 
 ## License & credits
 

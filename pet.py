@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Claude Pet — 桌面宠物:看会话、追进度、聊着继续。
+"""Claude Pet — 桌面宠物:统一看 Claude Code / Codex 会话、追进度、跳回原渠道。
 
 数据来源(全部只读):
   ~/.claude/projects/*/*.jsonl   会话 transcript
   ~/.claude/sessions/<pid>.json  活着的 claude 进程 → 会话映射
+  ~/.codex/state_*.sqlite         Codex 会话索引(只读连接)
+  ~/.codex/sessions/**/*.jsonl    Codex rollout / 对话历史
 """
 import json
 import os
@@ -12,12 +14,14 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 from PySide6.QtCore import (Property, QFileSystemWatcher, QObject, QProcess,
                             QSettings, QTimer, QUrl, Signal, Slot)
@@ -50,6 +54,10 @@ def resource_dir():
 CLAUDE_DIR = Path.home() / ".claude"
 PROJECTS_DIR = CLAUDE_DIR / "projects"
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
+CLAUDE_APP_CODE_SESSIONS_DIR = (Path.home() / "Library" / "Application Support"
+                                / "Claude" / "claude-code-sessions")
+CODEX_DIR = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+CODEX_SESSIONS_DIR = CODEX_DIR / "sessions"
 WINDOW_HOURS = 48          # 列表收录最近多少小时的会话
 RUNNING_SECS = 15          # transcript 多新算"正在干活"
 STALL_ALERT_SECS = 45      # 工具待执行卡这么久 → 多半在等你批准(短工具会先于此返回,故不误报)
@@ -149,8 +157,8 @@ BUBBLES = {
     "play_tired": ["太累了,玩不动了…", "让我喘口气…"],
     "sleep":     ["困了…我眯一会", "晚安~"],
     "wake":      ["唔…醒了!", "睡得真香~"],
-    "workDone":  ["活干完啦,快看看!", "Claude 收工,撒花!"],
-    "workStart": ["Claude 开工了,我盯着呢", "有活儿在跑,放心~"],
+    "workDone":  ["活干完啦,快看看!", "AI 收工,撒花!"],
+    "workStart": ["AI 开工了,我盯着呢", "有活儿在跑,放心~"],
     "attention": ["有会话在等你回话!", "喂——这边需要你!"],
     "hungry":    ["肚子咕咕叫了…", "饿…投喂一下嘛"],
     "species":   ["变身成功!", "新形象,好看吗?"],
@@ -320,13 +328,18 @@ def parse_session_base(path):
                 preview = squash(t, 110)
                 break
 
+    model = next((str((e.get("message") or {}).get("model", ""))
+                  for e in reversed(tail)
+                  if e.get("type") == "assistant"
+                  and (e.get("message") or {}).get("model")
+                  and (e.get("message") or {}).get("model") != "<synthetic>"), "")
     project = Path(cwd).name if cwd else path.parent.name
     return {
         "id": path.stem, "path": str(path),
         "cwd": cwd or str(Path.home()),
         "project": project, "branch": branch or "",
         "title": title or project, "preview": preview,
-        "todo": latest_todo(tail), "_last": last_kind,
+        "todo": latest_todo(tail), "model": model, "_last": last_kind,
     }
 
 
@@ -385,32 +398,87 @@ def _safe_mtime(p):
         return 0.0
 
 
-def build_payload(cache, hidden=None):
-    """真·同步:只收录当前开着的会话(活进程持有),关闭即从列表消失。
-    只 glob/解析这十几个开着的 transcript,不再扫描全部 349 个文件。"""
+def session_key(provider, sid):
+    """不同 AI 的 session id 可能撞名;UI/隐藏记录统一用 provider:id。"""
+    return f"{provider}:{sid}"
+
+
+def session_hidden(hidden, provider, sid):
+    """兼容旧版只存 Claude sid 的隐藏记录。"""
+    return session_key(provider, sid) in hidden or sid in hidden
+
+
+_claude_app_session_index = {"stamp": None, "sessions": {}}
+
+
+def claude_app_session_map():
+    """Claude App 的 UI 会话 id 与内嵌 Claude Code CLI id 并不相同。
+
+    App 自己会写一份很小的会话索引；按目录时间戳缓存，避免面板轮询时重复解析。
+    """
+    try:
+        paths = list(CLAUDE_APP_CODE_SESSIONS_DIR.glob("*/*/*.json"))
+    except OSError:
+        return {}
+    stamp = (len(paths), max((_safe_mtime(p) for p in paths), default=0.0))
+    if _claude_app_session_index["stamp"] == stamp:
+        return _claude_app_session_index["sessions"]
+
+    sessions = {}
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        cli_sid = str(data.get("cliSessionId") or "")
+        app_sid = str(data.get("sessionId") or path.stem)
+        if cli_sid and app_sid:
+            sessions[cli_sid] = app_sid
+    _claude_app_session_index.update(stamp=stamp, sessions=sessions)
+    return sessions
+
+
+def claude_channel(entrypoint, session_id):
+    """把 Claude 的进程入口转换为 UI 可显示、可执行的渠道信息。"""
+    entrypoint = (entrypoint or "").lower()
+    if "desktop" in entrypoint:
+        app_sid = claude_app_session_map().get(session_id, "")
+        return {
+            "channel": "app", "channelName": "Claude App",
+            "channelSessionId": app_sid, "channelExact": bool(app_sid),
+            "channelHint": "打开原会话" if app_sid else "打开 Claude App",
+        }
+    if "vscode" in entrypoint:
+        return {
+            "channel": "vscode", "channelName": "VS Code",
+            "channelSessionId": session_id, "channelExact": True,
+            "channelHint": "在 VS Code 打开原会话",
+        }
+    return {
+        "channel": "terminal", "channelName": "终端",
+        "channelSessionId": session_id, "channelExact": True,
+        "channelHint": "在终端恢复原会话",
+    }
+
+
+def build_claude_sessions(cache, hidden=None):
+    """Claude 真·同步:只收录当前开着的会话(活进程持有)。"""
     now = time.time()
     hidden = hidden or set()
-    live = {k: v for k, v in live_sessions().items() if k not in hidden}
+    live = {k: v for k, v in live_sessions().items()
+            if not session_hidden(hidden, "claude", k)}
 
     sessions = []
     for sid, ent in live.items():
         ep = ent.get("entrypoint", "")
-        host = "桌面端" if "desktop" in ep else ("终端" if ep else "")
+        channel = claude_channel(ep, sid)
+        host = channel["channelName"]
         # 定位该会话的 transcript(可能在任一 project 目录下);直接按文件名 glob,不扫全盘
         matches = sorted(PROJECTS_DIR.glob(f"*/{sid}.jsonl"),
                          key=lambda p: -_safe_mtime(p))
         if not matches:
-            # 开着但还没发消息的空会话:也要能看到/能关闭(用 sessions 文件里的 cwd 打标签)
-            cwd = ent.get("cwd", "")
-            proj = Path(cwd).name if cwd else "新会话"
-            started = (ent.get("startedAt", 0) or 0) / 1000 or now
-            sessions.append({
-                "id": sid, "path": "", "cwd": cwd or str(Path.home()),
-                "project": proj, "branch": "",
-                "title": proj + " · 新会话(还没发消息)", "preview": "",
-                "todo": None, "status": "open_waiting", "ago": ago_str(max(0, now - started)),
-                "lastActive": int(started), "live": True, "host": host,
-            })
+            # Claude VS Code 会为每个窗口启动空白后台进程；没有 transcript 就不算用户会话。
+            # 展示这类占位进程会让同工作空间里的 Codex 对话看起来像被归进 Claude。
             continue
         f = matches[0]
         mt = _safe_mtime(f)
@@ -433,9 +501,184 @@ def build_payload(cache, hidden=None):
         else:                                  # tool_pending / working 都归 open_stalled
             status = "open_stalled"
         s = {k: v for k, v in base.items() if not k.startswith("_")}
-        s.update(status=status, ago=ago_str(age), lastActive=int(mt), live=True, host=host)
+        s.update(status=status, ago=ago_str(age), lastActive=int(mt), live=True, host=host,
+                 provider="claude", providerName="Claude",
+                 sessionKey=session_key("claude", sid), canChat=True, closable=True,
+                 **channel)
+        # transcript cwd 可能是会话中的子目录；进程记录 cwd 才是启动扩展的 VS Code 工作空间。
+        s["workspaceCwd"] = str(ent.get("cwd") or s.get("cwd") or Path.home())
         s["awaitingTool"] = (base["_last"] == "tool_pending")   # 仅"工具待执行"才可能是在等你批准
         sessions.append(s)
+
+    return sessions
+
+
+def codex_state_db():
+    """Codex 的会话目录索引。优先当前 state_5,也兼容未来 state_N。"""
+    fixed = CODEX_DIR / "state_5.sqlite"
+    if fixed.is_file():
+        return fixed
+    candidates = list(CODEX_DIR.glob("state_*.sqlite"))
+    if not candidates:
+        return None
+
+    def version(p):
+        m = re.search(r"state_(\d+)\.sqlite$", p.name)
+        return int(m.group(1)) if m else 0
+    return max(candidates, key=version)
+
+
+def parse_codex_rollout(path):
+    """读取 Codex rollout 的状态/预览;只依赖稳定的外层 type + payload.type。"""
+    # session_meta 在首行;生命周期/最终回复在尾部。大文件两端都读,不扫整段工具输出。
+    entries = read_jsonl(path, head=HEAD_BYTES) + read_jsonl(path, tail=HISTORY_BYTES)
+    lifecycle = ""
+    preview = ""
+    model = ""
+    originator = ""
+    source = ""
+    pending_tools = {}
+    for e in entries:
+        outer = e.get("type")
+        payload = e.get("payload") or {}
+        inner = payload.get("type", "")
+        if outer == "session_meta":
+            originator = str(payload.get("originator") or originator)
+            source = str(payload.get("source") or source)
+        elif outer == "turn_context":
+            model = str(payload.get("model") or model)
+        elif outer == "event_msg":
+            if inner in ("task_started", "task_complete", "task_cancelled"):
+                lifecycle = inner
+            elif inner == "agent_message" and payload.get("message"):
+                preview = squash(str(payload["message"]), 110)
+        elif outer == "response_item":
+            call_id = str(payload.get("call_id") or payload.get("id") or "")
+            if inner in ("function_call", "custom_tool_call", "local_shell_call"):
+                pending_tools[call_id or f"anon-{len(pending_tools)}"] = str(
+                    payload.get("name") or payload.get("status") or inner)
+            elif inner in ("function_call_output", "custom_tool_call_output", "local_shell_call_output"):
+                pending_tools.pop(call_id, None)
+    return {
+        "active": lifecycle == "task_started",
+        "preview": preview,
+        "model": model,
+        "originator": originator,
+        "source": source,
+        "awaitingTool": bool(pending_tools),
+    }
+
+
+def codex_channel(parsed, db_source, session_id=""):
+    """Codex Desktop 的 DB source 也可能写 vscode，优先相信 originator。"""
+    originator = (parsed.get("originator") or "").lower()
+    source = (parsed.get("source") or db_source or "").lower()
+    if "desktop" in originator:
+        channel, name = "app", "Codex App"
+    elif "vscode" in originator or source == "vscode":
+        channel, name = "vscode", "VS Code"
+    elif source in ("cli", "exec") or "terminal" in originator:
+        channel, name = "terminal", "终端"
+    else:
+        channel, name = "terminal", "终端"
+    hint = {
+        "app": "在 Codex App 打开原会话",
+        "vscode": "在 VS Code 打开原会话",
+        "terminal": "在终端恢复原会话",
+    }[channel]
+    return {
+        "channel": channel, "channelName": name,
+        "channelSessionId": session_id, "channelExact": True,
+        "channelHint": hint,
+    }
+
+
+def codex_host(parsed, db_source):
+    """旧调用兼容：host 仍返回人类可读的渠道名。"""
+    return codex_channel(parsed, db_source)["channelName"]
+
+
+def build_codex_sessions(cache, hidden=None):
+    """从 Codex 自己的只读 SQLite 索引取最近主会话,状态再由 rollout 尾部判定。"""
+    db = codex_state_db()
+    if db is None:
+        return []
+    hidden = hidden or set()
+    now = time.time()
+    cutoff = now - WINDOW_HOURS * 3600
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.15)
+        con.row_factory = sqlite3.Row
+        cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
+        order_col = "recency_at" if "recency_at" in cols else "updated_at"
+        rows = con.execute(
+            f"SELECT * FROM threads WHERE archived=0 ORDER BY {order_col} DESC LIMIT 120"
+        ).fetchall()
+        con.close()
+    except (OSError, sqlite3.Error):
+        return []
+
+    sessions = []
+    for row in rows:
+        r = dict(row)
+        sid = str(r.get("id") or "")
+        if not sid or session_hidden(hidden, "codex", sid):
+            continue
+        # 子代理/语音瞬时线程不进主会话管理器。
+        if r.get("agent_role") or r.get("thread_source") in ("realtime_voice", "subagent"):
+            continue
+        updated = float(r.get("recency_at") or r.get("updated_at") or 0)
+        if updated < cutoff:
+            continue
+        path = Path(str(r.get("rollout_path") or ""))
+        if not path.is_file():
+            continue
+        mt = _safe_mtime(path)
+        key = "codex:" + str(path)
+        hit = cache.get(key)
+        if hit and hit[0] == mt:
+            parsed = hit[1]
+        else:
+            parsed = parse_codex_rollout(path)
+            cache[key] = (mt, parsed)
+        # 运行中的任务持续追加 rollout,文件 mtime 最灵敏;已结束的旧会话可能被迁移任务
+        # 批量 touch,必须回到索引 recency,否则会把整批历史误报成“刚完成”。
+        last_active = max(updated, mt) if parsed["active"] else (updated if updated > 0 else mt)
+        age = max(0, now - last_active)
+        if parsed["active"]:
+            status = ("running" if age < RUNNING_SECS else
+                      "open_stalled" if age < ATTENTION_SECS else "idle")
+        elif age < ATTENTION_SECS:
+            status = "open_waiting"
+        else:
+            status = "idle"
+        cwd = str(r.get("cwd") or Path.home())
+        project = Path(cwd).name or "Codex"
+        title = squash(str(r.get("name") or r.get("title") or project), 80)
+        preview = parsed.get("preview") or squash(str(r.get("preview") or ""), 110)
+        channel = codex_channel(parsed, str(r.get("source") or ""), sid)
+        sessions.append({
+            "id": sid, "sessionKey": session_key("codex", sid),
+            "provider": "codex", "providerName": "Codex",
+            "path": str(path), "cwd": cwd, "workspaceCwd": cwd, "project": project,
+            "branch": str(r.get("git_branch") or ""),
+            "title": title or project, "preview": preview,
+            "todo": None, "model": str(r.get("model") or parsed.get("model") or ""),
+            "status": status, "ago": ago_str(age), "lastActive": int(last_active),
+            "live": bool(parsed["active"]),
+            "host": channel["channelName"],
+            "awaitingTool": bool(parsed.get("awaitingTool")),
+            "canChat": False, "closable": False,
+            **channel,
+        })
+        if len(sessions) >= MAX_SESSIONS:
+            break
+    return sessions
+
+
+def build_payload(cache, hidden=None):
+    """汇总 Claude Code + Codex 会话为统一的 provider/model 会话流。"""
+    sessions = build_claude_sessions(cache, hidden) + build_codex_sessions(cache, hidden)
 
     rank = {"running": 0, "open_stalled": 1, "open_waiting": 2}
     sessions.sort(key=lambda s: (rank.get(s["status"], 9), -s["lastActive"]))
@@ -443,11 +686,15 @@ def build_payload(cache, hidden=None):
     running = sum(1 for s in sessions if s["status"] == "running")
     attention = sum(1 for s in sessions if s["status"] in ("open_waiting", "open_stalled"))
     open_n = len(sessions)
+    providers = {
+        "claude": sum(1 for s in sessions if s.get("provider") == "claude"),
+        "codex": sum(1 for s in sessions if s.get("provider") == "codex"),
+    }
     state = ("working" if running else
              "attention" if attention else
              "idle" if sessions else "sleep")
     summary = {"running": running, "open": open_n, "attention": attention,
-               "total": open_n, "state": state}
+               "total": open_n, "state": state, "providers": providers}
     return sessions, summary
 
 
@@ -477,6 +724,92 @@ def find_claude():
     for c in cands:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
+    return ""
+
+
+def find_codex():
+    """定位 Codex CLI:覆盖 ChatGPT/Codex App、VS Code 扩展、npm/Homebrew。"""
+    cands = []
+    for shell_args in (["zsh", "-ilc", "command -v codex"],
+                       ["bash", "-ilc", "command -v codex"]):
+        try:
+            out = subprocess.run(shell_args, capture_output=True, text=True,
+                                 timeout=8).stdout.strip().splitlines()
+            if out:
+                cands.append(out[-1])
+        except Exception:
+            pass
+    cands.append(shutil.which("codex") or "")
+    cands += [
+        "/Applications/ChatGPT.app/Contents/Resources/codex",
+        "/Applications/Codex.app/Contents/Resources/codex",
+        "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
+        str(Path.home() / ".local/bin/codex"),
+        str(Path.home() / ".bun/bin/codex"),
+    ]
+    try:
+        cands += [str(p) for p in sorted(
+            Path.home().glob(".vscode/extensions/openai.chatgpt-*/bin/*/codex"),
+            reverse=True)]
+        cands += [str(p) for p in sorted(
+            Path.home().glob(".nvm/versions/node/*/bin/codex"), reverse=True)]
+    except Exception:
+        pass
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return ""
+
+
+def find_vscode():
+    """定位 VS Code CLI；桌面 App 启动时的 PATH 往往没有 `code`。"""
+    cands = [
+        shutil.which("code") or "",
+        "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+        str(Path.home() / "Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+    ]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return ""
+
+
+def vscode_workspace_command(workspace, vscode_path=""):
+    """构造聚焦会话所属 VS Code 工作空间的命令；目录已打开时 VS Code 会切到原窗口。"""
+    if not workspace or not os.path.exists(workspace):
+        return []
+    cli = vscode_path or find_vscode()
+    return [cli, os.path.abspath(workspace)] if cli else []
+
+
+def terminal_resume_command(provider, cwd, session_id, claude_path="", codex_path=""):
+    """构造可直接交给终端的安全续聊命令(独立函数便于回归引号/空格路径)。"""
+    workdir = cwd if os.path.isdir(cwd) else str(Path.home())
+    if provider == "codex":
+        cli = codex_path or "codex"
+        args = f"resume {shlex.quote(session_id)}"
+    else:
+        cli = claude_path or "claude"
+        args = f"--resume {shlex.quote(session_id)}"
+    return f"cd {shlex.quote(workdir)} && {shlex.quote(cli)} {args}"
+
+
+def session_open_url(provider, channel, session_id):
+    """返回目标客户端认可的会话深链；终端由 AppleScript 单独处理。"""
+    if not session_id:
+        return ""
+    sid = quote(session_id, safe="")
+    if provider == "codex":
+        if channel == "app":
+            return f"codex://threads/{sid}"
+        if channel == "vscode":
+            return f"vscode://openai.chatgpt/local/{sid}"
+    elif provider == "claude":
+        if channel == "app":
+            return f"claude://claude.ai/code/{sid}"
+        if channel == "vscode":
+            return "vscode://Anthropic.claude-code/open?" + urlencode(
+                {"session": session_id})
     return ""
 
 
@@ -547,6 +880,13 @@ class PetApp(QObject):
             self._claude = find_claude()
             if self._claude:
                 self._settings.setValue("claude/path", self._claude)
+        cached_codex = self._settings.value("codex/path", "") or ""
+        if cached_codex and os.path.isfile(cached_codex) and os.access(cached_codex, os.X_OK):
+            self._codex = cached_codex
+        else:
+            self._codex = find_codex()
+            if self._codex:
+                self._settings.setValue("codex/path", self._codex)
         self._user_models = self._load_user_models()   # key -> {name, emoji, file, order, thumb}
         self._preferred = self._settings.value("pet/preferred", DEFAULT_SPECIES) or DEFAULT_SPECIES
         try:
@@ -599,12 +939,12 @@ class PetApp(QObject):
         self._timer.setInterval(3000)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
-        # 事件驱动:盯住 sessions 目录,开/关会话→近乎瞬时反映(高性能类同步)
+        # 事件驱动:Claude 的活进程目录 + Codex 的会话索引变化都近乎即时刷新。
         self._watch_pending = False
         self._watcher = QFileSystemWatcher(self)
-        if SESSIONS_DIR.is_dir():
-            self._watcher.addPath(str(SESSIONS_DIR))
+        self._watch_session_paths()
         self._watcher.directoryChanged.connect(self._on_sessions_changed)
+        self._watcher.fileChanged.connect(self._on_sessions_changed)
         # 锁屏/解锁会让 Qt 合成层残留上一帧(透明轮廓残影);窗口没被隐藏,onVisibleChanged
         # 不触发,所以单独轮询锁屏状态,解锁瞬间发 surfaceStale 让 QML 重建表面。
         self._screen_locked = False
@@ -822,16 +1162,28 @@ class PetApp(QObject):
         self._screen_locked = locked
         self._screen_asleep = asleep
 
+    def _watch_session_paths(self):
+        paths = []
+        for p in (SESSIONS_DIR, CODEX_SESSIONS_DIR):
+            if p.is_dir():
+                paths.append(str(p))
+        db = codex_state_db()
+        if db is not None:
+            paths.append(str(db))
+        known = set(self._watcher.directories()) | set(self._watcher.files())
+        fresh = [p for p in paths if p not in known]
+        if fresh:
+            self._watcher.addPaths(fresh)
+
     def _on_sessions_changed(self, _path):
-        """sessions 目录变动(开/关会话)→ 去抖后立刻刷新。"""
+        """Claude/Codex 会话文件变动 → 去抖后立刻刷新。"""
         if self._watch_pending:
             return
         self._watch_pending = True
 
         def fire():
             self._watch_pending = False
-            if SESSIONS_DIR.is_dir() and str(SESSIONS_DIR) not in self._watcher.directories():
-                self._watcher.addPath(str(SESSIONS_DIR))  # 目录被重建过就重新挂上
+            self._watch_session_paths()  # 目录/SQLite 被原子替换过就重新挂上
             self.refresh()
         QTimer.singleShot(150, fire)
 
@@ -850,6 +1202,10 @@ class PetApp(QObject):
     @Property(bool, constant=True)
     def claudeFound(self):
         return bool(self._claude)
+
+    @Property(bool, constant=True)
+    def codexFound(self):
+        return bool(self._codex)
 
     @Property(bool, constant=True)
     def use3d(self):
@@ -1670,10 +2026,10 @@ class PetApp(QObject):
         self.cursorMoved.emit(nx, ny)
 
     @Slot(str)
-    def hideSession(self, sid):
-        """从 pet 列表移除某会话(本地记录,不动 Claude 的文件)。"""
-        if sid:
-            self._hidden.add(sid)
+    def hideSession(self, key):
+        """从 pet 列表移除某会话(本地记录,不改任一 AI 的存档)。"""
+        if key:
+            self._hidden.add(key)
             self._settings.setValue("sessions/hidden", json.dumps(sorted(self._hidden)))
             self.refresh()
 
@@ -1684,10 +2040,14 @@ class PetApp(QObject):
         self._settings.setValue("sessions/hidden", "[]")
         self.refresh()
 
-    @Slot(str)
-    def closeSession(self, sid):
+    @Slot(str, str)
+    def closeSession(self, provider, sid):
         """真正关闭会话:结束对应的 claude 进程(等于替你关掉那个窗口)。
         先 SIGTERM 让它优雅退出(会自清 sessions 文件),1.5s 还活着再 SIGKILL 兜底。"""
+        # Codex Desktop/VS Code 的多个任务共享后台进程,无法安全单杀一个会话。
+        if provider != "claude":
+            self.refresh()
+            return
         ent = live_sessions().get(sid)
         pid = ent.get("pid") if ent else None
         if not isinstance(pid, int):
@@ -1729,12 +2089,13 @@ class PetApp(QObject):
         now = time.time()
         if self._prev_session_status is None:
             # 首刷只播种当前等待会话的指纹,不通知(避免启动把已有等待会话全弹一遍)
-            self._notified_waiting = {s["id"]: (s.get("preview") or s.get("title") or "")
+            self._notified_waiting = {s["sessionKey"]: (s.get("preview") or s.get("title") or "")
                                       for s in sessions
                                       if s["status"] == "open_waiting" and s.get("path")}
         elif self._notify_enabled:
             for s in sessions:
-                sid = s["id"]
+                sid = s["sessionKey"]
+                ai_name = s.get("providerName") or "AI"
                 if not s.get("path"):                       # 跳过空"新会话"
                     continue
                 if s["status"] == "open_waiting":
@@ -1743,7 +2104,7 @@ class PetApp(QObject):
                         self._notified_waiting[sid] = fp
                         post_notification(
                             f"🐾 {s.get('project') or '会话'} · 等你回复",
-                            fp or "Claude 回完了,等你继续", sound=True)
+                            fp or f"{ai_name} 回完了,等你继续", sound=True)
                 elif (s["status"] == "open_stalled" and s.get("awaitingTool")
                         and (now - s.get("lastActive", now)) >= STALL_ALERT_SECS
                         and sid not in self._stall_notified):
@@ -1751,13 +2112,14 @@ class PetApp(QObject):
                     secs = int(now - s.get("lastActive", now))
                     post_notification(
                         f"🐾 {s.get('project') or '会话'} · 可能在等你批准",
-                        f"Claude 想跑个工具,停了 {secs}s 没动 —— 去看看要不要批准/继续", sound=True)
+                        f"{ai_name} 想跑个工具,停了 {secs}s 没动 —— 去看看要不要批准/继续", sound=True)
         # 清理已消失的会话(防去重表无限增长);仍在的保留指纹,防状态抖动重复弹
-        alive = {s["id"] for s in sessions}
+        alive = {s["sessionKey"] for s in sessions}
         self._notified_waiting = {k: v for k, v in self._notified_waiting.items() if k in alive}
-        self._stall_notified = {s["id"] for s in sessions
-                                if s["status"] == "open_stalled" and s["id"] in self._stall_notified}
-        self._prev_session_status = {s["id"]: s["status"] for s in sessions}
+        self._stall_notified = {s["sessionKey"] for s in sessions
+                                if s["status"] == "open_stalled"
+                                and s["sessionKey"] in self._stall_notified}
+        self._prev_session_status = {s["sessionKey"]: s["status"] for s in sessions}
 
         # ── 宠物心跳:衰减 + 会话事件联动
         prev = self._prev_summary
@@ -2097,10 +2459,33 @@ open "/Applications/Claude Pet.app"
         for w in QGuiApplication.allWindows():
             apply_mac_overlay(w)
 
-    @Slot(str)
-    def loadHistory(self, path):
+    @Slot(str, str)
+    def loadHistory(self, provider, path):
         entries = read_jsonl(Path(path), tail=HISTORY_BYTES)
         msgs = []
+        if provider == "codex":
+            for e in entries:
+                outer = e.get("type")
+                payload = e.get("payload") or {}
+                inner = payload.get("type", "")
+                if outer == "event_msg" and inner in ("user_message", "agent_message"):
+                    txt = str(payload.get("message") or "").strip()
+                    if not txt or (inner == "user_message" and META_PAT.search(txt)):
+                        continue
+                    msgs.append({
+                        "role": "me" if inner == "user_message" else "codex",
+                        "text": txt, "tools": [],
+                    })
+                elif (outer == "response_item"
+                      and inner in ("function_call", "custom_tool_call", "local_shell_call")):
+                    label = str(payload.get("name") or inner)
+                    if (msgs and msgs[-1]["role"] == "codex"
+                            and label not in msgs[-1]["tools"]
+                            and len(msgs[-1]["tools"]) < 6):
+                        msgs[-1]["tools"].append(label)
+            self.historyReady.emit(json.dumps(msgs[-80:], ensure_ascii=False))
+            return
+
         for e in entries:
             if e.get("isSidechain"):
                 continue
@@ -2195,13 +2580,46 @@ open "/Applications/Claude Pet.app"
         if self._proc:
             self._proc.terminate()
 
-    @Slot(str, str)
-    def openTerminal(self, cwd, session_id):
-        claude = self._claude or "claude"
-        cmd = f"cd {shlex.quote(cwd)} && {shlex.quote(claude)} --resume {shlex.quote(session_id)}"
+    @Slot(str, str, str)
+    def openTerminal(self, provider, cwd, session_id):
+        cmd = terminal_resume_command(provider, cwd, session_id,
+                                      self._claude, self._codex)
         osa = 'tell application "Terminal"\nactivate\ndo script "{}"\nend tell'.format(
             cmd.replace("\\", "\\\\").replace('"', '\\"'))
         subprocess.Popen(["osascript", "-e", osa])
+
+    @Slot(str, str, str, str, str, str)
+    def openSession(self, provider, channel, cwd, workspace_cwd,
+                    session_id, channel_session_id):
+        """按会话来源跳回精确页面；旧版 App 缺少映射时只激活对应客户端。"""
+        if channel == "terminal":
+            self.openTerminal(provider, cwd, session_id)
+            return
+        target_id = channel_session_id or (session_id if provider == "codex" else "")
+        url = session_open_url(provider, channel, target_id)
+        try:
+            if channel == "vscode" and url:
+                # VS Code 的 URI handler 总把深链交给当前活动窗口。先按工作空间路径
+                # 聚焦原窗口，再发会话 URI，避免 A 工作空间的会话落进 B 窗口。
+                workspace_cmd = vscode_workspace_command(workspace_cwd)
+                if workspace_cmd:
+                    subprocess.Popen(workspace_cmd, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+                    QTimer.singleShot(900, lambda target=url: subprocess.Popen(
+                        ["open", target], stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL))
+                else:
+                    subprocess.Popen(["open", url], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+            elif url:
+                subprocess.Popen(["open", url], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            elif channel == "app":
+                app_name = "Claude" if provider == "claude" else "ChatGPT"
+                subprocess.Popen(["open", "-a", app_name], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            ghost_log(f"open session failed {provider}/{channel}: {exc}")
 
 
 def position_pet(win, settings):
