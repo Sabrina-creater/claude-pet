@@ -186,7 +186,8 @@ function disposeModel(obj) {
 // 呼吸/跳跃/透明影子/粒子等既有机制全部复用。
 
 const VIDEO_EXTS = ['mp4', 'webm', 'mov'];
-const MAX_MEDIA_DIM = 512;          // 素材统一缩到这个尺寸内,抠图/贴图都省
+const MAX_MEDIA_DIM = 512;          // 多帧/视频控制缓存大小
+const MAX_STATIC_MEDIA_DIM = 1024;  // 单张照片保留 Retina 显示细节
 const SLOT_CHAIN = {                // 槽位缺省回退链(最终回退 idle)
   idle:  ['idle'],
   walk:  ['walk', 'idle'],
@@ -285,7 +286,8 @@ async function loadSlotMedia(url) {
   }
   const sw = raw[0].bmp.displayWidth || raw[0].bmp.width;
   const sh = raw[0].bmp.displayHeight || raw[0].bmp.height;
-  const k = Math.min(1, MAX_MEDIA_DIM / Math.max(sw, sh, 1));
+  const maxDim = raw.length === 1 ? MAX_STATIC_MEDIA_DIM : MAX_MEDIA_DIM;
+  const k = Math.min(1, maxDim / Math.max(sw, sh, 1));
   const w = Math.max(2, Math.round(sw * k)), h = Math.max(2, Math.round(sh * k));
   const work = document.createElement('canvas');
   work.width = w; work.height = h;
@@ -360,9 +362,11 @@ function buildAnimPlane(set, cfg) {
   disposeAnimSet();
   if (mixer) { mixer.stopAllAction(); mixer = null; idleAction = null; }
   const a = set.aspect || 1;
+  // 画布跟随已解码素材的尺寸,混用照片和动画时也保留照片清晰度。
+  const maxDim = Math.max(MAX_MEDIA_DIM, ...Object.values(set.players).map(p => Math.max(p.w, p.h)));
   const c = document.createElement('canvas');
-  c.width = a >= 1 ? MAX_MEDIA_DIM : Math.max(64, Math.round(MAX_MEDIA_DIM * a));
-  c.height = a >= 1 ? Math.max(64, Math.round(MAX_MEDIA_DIM / a)) : MAX_MEDIA_DIM;
+  c.width = a >= 1 ? maxDim : Math.max(64, Math.round(maxDim * a));
+  c.height = a >= 1 ? Math.max(64, Math.round(maxDim / a)) : maxDim;
   const ctx = c.getContext('2d');
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;

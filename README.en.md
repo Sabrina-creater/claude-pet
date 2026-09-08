@@ -46,7 +46,7 @@ watches both [Claude Code](https://claude.com/claude-code) and Codex sessions wo
 
 ## Install
 
-1. Download the latest `ClaudePet-*.dmg` from [Releases](../../releases) (~216 MB — that's QtWebEngine)
+1. Download the latest `ClaudePet-*.dmg` from [Releases](../../releases) (~130 MB, mostly QtWebEngine)
 2. Drag it into Applications
 3. The app is unsigned: on first launch **right-click the app → Open → Open**
    (one time only), or run `xattr -cr "/Applications/Claude Pet.app"`
@@ -62,6 +62,23 @@ independently optional; neither is required for the desktop-pet features.
    orientation comes out wrong)
 3. Leave **🚶 Wander** on and let it roam while you code
 
+## Resume after quota recovery (experimental in v1.5.0)
+
+Open the pet's session panel → **唤醒** (Wake) to enable monitoring. It is off by default.
+Allow **Claude Pet** under macOS System Settings → Privacy & Security → Accessibility,
+and keep the Mac awake and unlocked with the original client running.
+
+Explicit quota failures enter a persistent queue. At the estimated reset time, the pet
+opens the original channel, checks the conversation and empty composer, and submits a
+continuation message through that page. Existing drafts are preserved; manual progress
+cancels the old request. An uncertain submission is held for review instead of being resent.
+Codex account limits are read through the local CLI; no quota-reset credits are redeemed.
+
+App and VS Code adapters are implemented; automatic sending to terminal tabs is not included.
+Same-page, same-ID submission was checked in a dedicated Claude VS Code conversation.
+The full quota-recovery cycle and other clients still need further validation.
+See the [implementation and validation notes](docs/ai-quota-wakeup-design.md).
+
 ## Run from source
 
 ```bash
@@ -74,9 +91,11 @@ PyInstaller misplacing QtWebEngine's Helpers/Resources inside the framework bund
 
 ## Privacy
 
-Everything session-related runs locally. The panel only **reads** Claude files under `~/.claude`
-and Codex's local read-only index/rollouts under `~/.codex`; matting runs through Apple's Vision
-framework. There is no telemetry (the only routine network call is the GitHub release update check).
+Session scanning only **reads** Claude files under `~/.claude` and Codex's local read-only
+index/rollouts under `~/.codex`; matting runs through Apple's Vision framework. Queue state and
+logs stay on the Mac. Codex quota checks use the local CLI to query the account. When enabled,
+wakeup messages are sent by the original client to its AI provider. The app also checks GitHub
+for updates; there is no telemetry.
 
 ## License & credits
 

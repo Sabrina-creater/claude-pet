@@ -134,6 +134,47 @@ class CodexSessionTests(unittest.TestCase):
 
 
 class SessionChannelTests(unittest.TestCase):
+    def test_legacy_codex_hidden_session_is_restored(self):
+        session = {
+            "id": "codex-app-1", "sessionKey": "codex:codex-app-1",
+            "provider": "codex", "lastActive": 100,
+        }
+
+        visible, restored = pet.filter_hidden_sessions(
+            [session], {"codex:codex-app-1"})
+
+        self.assertEqual(visible, [session])
+        self.assertEqual(restored, {"codex:codex-app-1"})
+
+    def test_hidden_session_returns_only_after_new_activity(self):
+        session = {
+            "id": "codex-app-2", "sessionKey": "codex:codex-app-2",
+            "provider": "codex", "lastActive": 100,
+        }
+        hidden = {"codex:codex-app-2"}
+        markers = {"codex:codex-app-2": 100}
+
+        visible, restored = pet.filter_hidden_sessions([session], hidden, markers)
+        self.assertEqual(visible, [])
+        self.assertEqual(restored, set())
+
+        session["lastActive"] = 101
+        visible, restored = pet.filter_hidden_sessions([session], hidden, markers)
+        self.assertEqual(visible, [session])
+        self.assertEqual(restored, {"codex:codex-app-2"})
+
+    def test_legacy_claude_hidden_session_stays_hidden(self):
+        session = {
+            "id": "claude-1", "sessionKey": "claude:claude-1",
+            "provider": "claude", "lastActive": 100,
+        }
+
+        visible, restored = pet.filter_hidden_sessions(
+            [session], {"claude:claude-1"})
+
+        self.assertEqual(visible, [])
+        self.assertEqual(restored, set())
+
     def test_claude_empty_vscode_process_is_not_a_visible_session(self):
         with tempfile.TemporaryDirectory() as td:
             projects = Path(td) / "projects"

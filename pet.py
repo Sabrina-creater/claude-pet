@@ -31,6 +31,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 # 拿不到 QQuickWindow.grabWindow()(白影检测器要用)
 from PySide6.QtQuick import QQuickWindow  # noqa: F401
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from wake_service import WakeService
 
 try:  # 3D 宠物需要 PySide6-Addons;缺了就退回 2D 小猫
     from PySide6.QtWebEngineQuick import QtWebEngineQuick
@@ -93,7 +94,7 @@ def ghost_log(msg):
     except Exception:
         pass
 
-APP_VERSION = "1.4.12"          # 打包时 build-mac.sh 会把日期写进包名/Info.plist
+APP_VERSION = "1.5.0"           # 打包时 build-mac.sh 会把日期写进包名/Info.plist
 
 # ── 应用内自动更新:查 GitHub Releases,有新版弹框问一声,确认后下载 DMG 换包重启
 UPDATE_REPO = "Sabrina-creater/claude-pet"
@@ -698,6 +699,37 @@ def build_payload(cache, hidden=None):
     return sessions, summary
 
 
+def filter_hidden_sessions(sessions, hidden, hidden_activity=None):
+    """隐藏只持续到会话再次活动；返回(可见会话, 应移除的过期隐藏键)。
+
+    旧版只保存 key、不保存隐藏时的活动时间。Claude 旧记录继续尊重；Codex 旧记录
+    自动迁移恢复，避免用户继续使用同一 App 线程时永远看不到它。
+    """
+    hidden = hidden or set()
+    hidden_activity = hidden_activity or {}
+    visible = []
+    restored = set()
+    for session in sessions:
+        key = session.get("sessionKey") or session_key(
+            session.get("provider", "claude"), session.get("id", ""))
+        legacy_key = str(session.get("id") or "")
+        matched_key = key if key in hidden else legacy_key if legacy_key in hidden else ""
+        if not matched_key:
+            visible.append(session)
+            continue
+        marker = hidden_activity.get(key)
+        if marker is None:
+            marker = hidden_activity.get(matched_key)
+        last_active = float(session.get("lastActive") or 0)
+        if marker is not None and last_active > float(marker):
+            restored.add(matched_key)
+            visible.append(session)
+        elif marker is None and session.get("provider") == "codex":
+            restored.add(matched_key)
+            visible.append(session)
+    return visible, restored
+
+
 def find_claude():
     """定位 claude 可执行档。双击启动的 App 拿不到终端 PATH,所以:
     ① 问交互 login shell(读 .zshrc,覆盖 nvm 等);② 一串常见安装路径兜底。"""
@@ -813,6 +845,26 @@ def session_open_url(provider, channel, session_id):
     return ""
 
 
+def open_wake_page(target):
+    """Worker entry: open the original channel, then the AX adapter verifies it."""
+    channel = target.get("channel")
+    if channel not in ("app", "vscode"):
+        raise ValueError("此渠道没有原页面发送适配器")
+    sid = target.get("channelSessionId") or target.get("id")
+    if target.get("provider") == "claude" and channel == "app" and not target.get("channelSessionId"):
+        raise ValueError("缺少 Claude App 原会话映射")
+    url = session_open_url(target["provider"], channel, sid)
+    if not url:
+        raise ValueError("原会话地址不可用")
+    if channel == "vscode":
+        command = vscode_workspace_command(target.get("workspaceCwd") or target.get("cwd", ""))
+        if not command:
+            raise ValueError("原 VS Code 工作区不可用")
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=True)
+        time.sleep(0.8)
+    subprocess.run(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
+
+
 _notif_procs = []
 
 def post_notification(title, body, sound=True):
@@ -834,6 +886,7 @@ def post_notification(title, body, sound=True):
 # ──────────────────────────── Qt 桥 ────────────────────────────
 
 class PetApp(QObject):
+    wakeJsonChanged = Signal()
     sessionsJsonChanged = Signal()
     summaryJsonChanged = Signal()
     busyChanged = Signal()
@@ -906,6 +959,15 @@ class PetApp(QObject):
             self._hidden = set(json.loads(self._settings.value("sessions/hidden", "[]") or "[]"))
         except Exception:
             self._hidden = set()
+        try:
+            hidden_activity = json.loads(
+                self._settings.value("sessions/hiddenActivity", "{}") or "{}")
+            self._hidden_activity = {
+                str(k): float(v) for k, v in hidden_activity.items()
+                if isinstance(v, (int, float))
+            }
+        except Exception:
+            self._hidden_activity = {}
         self._win = None              # 宠物窗口(算光标相对位置用)
         self._cursor_last = (None, None)
         self._cursor_timer = QTimer(self)
@@ -981,6 +1043,8 @@ class PetApp(QObject):
         self._update_timer.start()
         QTimer.singleShot(30_000, lambda: self._check_update(False))
         ghost_log(f"pet start pid={os.getpid()} v{APP_VERSION}")
+        self._wake = WakeService(USER_MODELS_DIR.parent, open_wake_page, self._codex, self)
+        self._wake.changed.connect(self.wakeJsonChanged)
         self.refresh()
 
     def _on_screens_changed(self, *_a):
@@ -1190,6 +1254,43 @@ class PetApp(QObject):
     @Property(str, notify=sessionsJsonChanged)
     def sessionsJson(self):
         return self._sessions_json
+
+    @Property(str, notify=wakeJsonChanged)
+    def wakeJson(self):
+        return self._wake._json
+
+    @Slot(bool)
+    def setWakeEnabled(self, enabled):
+        self._wake.set_enabled(enabled)
+
+    @Slot(str, bool)
+    def setWakeSession(self, key, enabled):
+        self._wake.set_session(key, enabled)
+        self.refresh()
+
+    @Slot(str)
+    def retryWake(self, key):
+        self._wake.retry(key)
+
+    @Slot(str)
+    def checkWakePage(self, key):
+        sessions = json.loads(self._sessions_json)
+        target = next((s for s in sessions if s["sessionKey"] == key), None)
+        if target is None:
+            target = self._wake.queue.entries.get(key, {}).get("target")
+        if target:
+            self._wake.check_page(target)
+
+    @Slot()
+    def requestWakePermission(self):
+        self._wake.sender.request_permission()
+        self._wake.publish()
+
+    @Slot()
+    def openWakeLog(self):
+        from PySide6.QtGui import QDesktopServices
+        self._wake.queue.log("all", "打开唤醒记录")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(USER_MODELS_DIR.parent / "wake.log")))
 
     @Property(str, notify=summaryJsonChanged)
     def summaryJson(self):
@@ -2027,17 +2128,31 @@ class PetApp(QObject):
 
     @Slot(str)
     def hideSession(self, key):
-        """从 pet 列表移除某会话(本地记录,不改任一 AI 的存档)。"""
+        """暂时隐藏会话；它再次活动时自动恢复，不改任一 AI 的存档。"""
         if key:
             self._hidden.add(key)
-            self._settings.setValue("sessions/hidden", json.dumps(sorted(self._hidden)))
+            try:
+                current = json.loads(self._sessions_json)
+            except Exception:
+                current = []
+            session = next((s for s in current if s.get("sessionKey") == key), None)
+            self._hidden_activity[key] = float(
+                session.get("lastActive") if session else time.time())
+            self._save_hidden_sessions()
             self.refresh()
+
+    def _save_hidden_sessions(self):
+        self._settings.setValue("sessions/hidden", json.dumps(sorted(self._hidden)))
+        self._settings.setValue(
+            "sessions/hiddenActivity",
+            json.dumps(self._hidden_activity, sort_keys=True))
 
     @Slot()
     def unhideSessions(self):
         """恢复所有被隐藏的会话。"""
         self._hidden.clear()
-        self._settings.setValue("sessions/hidden", "[]")
+        self._hidden_activity.clear()
+        self._save_hidden_sessions()
         self.refresh()
 
     @Slot(str, str)
@@ -2070,7 +2185,37 @@ class PetApp(QObject):
 
     @Slot()
     def refresh(self):
-        sessions, summary = build_payload(self._cache, self._hidden)
+        # 先读取完整列表，才能判断一个被隐藏的会话是否有了新活动。
+        sessions, _ = build_payload(self._cache)
+        sessions, restored = filter_hidden_sessions(
+            sessions, self._hidden, self._hidden_activity)
+        if restored:
+            self._hidden.difference_update(restored)
+            for key in restored:
+                self._hidden_activity.pop(key, None)
+            self._save_hidden_sessions()
+        self._wake.refresh(sessions)
+        for session in sessions:
+            key = session["sessionKey"]
+            row = self._wake.queue.entries.get(key, {})
+            session["wakeEnabled"] = key not in self._wake.queue.ignored
+            session["wakeState"] = row.get("state", "")
+            if row.get("state") in ("waiting_quota", "waiting_page", "sending", "sent", "uncertain"):
+                session["quotaBlocked"] = True
+        running = sum(1 for s in sessions if s["status"] == "running")
+        attention = sum(1 for s in sessions
+                        if s["status"] in ("open_waiting", "open_stalled"))
+        providers = {
+            "claude": sum(1 for s in sessions if s.get("provider") == "claude"),
+            "codex": sum(1 for s in sessions if s.get("provider") == "codex"),
+        }
+        summary = {
+            "running": running, "open": len(sessions), "attention": attention,
+            "total": len(sessions),
+            "state": ("working" if running else "attention" if attention else
+                      "idle" if sessions else "sleep"),
+            "providers": providers,
+        }
         summary["hidden"] = len(self._hidden)
         sj = json.dumps(sessions, ensure_ascii=False)
         mj = json.dumps(summary, ensure_ascii=False)
@@ -2098,6 +2243,8 @@ class PetApp(QObject):
                 ai_name = s.get("providerName") or "AI"
                 if not s.get("path"):                       # 跳过空"新会话"
                     continue
+                if s.get("quotaBlocked"):
+                    continue  # Quota errors have their own waiting UI; don't say "ready for input".
                 if s["status"] == "open_waiting":
                     fp = s.get("preview") or s.get("title") or ""
                     if self._notified_waiting.get(sid) != fp:

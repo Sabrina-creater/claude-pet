@@ -25,6 +25,7 @@ hiddenimports = [
     "PySide6.QtQuick",
     "PySide6.QtQml",
     "objc", "Foundation", "AppKit", "CoreFoundation",  # 悬浮窗/隐藏 Dock
+    "ApplicationServices", "HIServices",  # 原会话页面的辅助功能定位与发送
     "Vision", "AVFoundation", "CoreMedia", "Quartz", "PIL.Image",  # 本地 AI 抠图(matting.py)
 ]
 
@@ -50,6 +51,10 @@ a = Analysis(
     excludes=excludes,
     noarchive=False,
 )
+
+# 本地存在也不能进入公开安装包，规则与 .gitignore / 资源说明一致。
+private_assets = {"web/assets/cat.glb", "web/assets/dog.glb"}
+a.datas = [entry for entry in a.datas if entry[0] not in private_assets]
 
 pyz = PYZ(a.pure)
 

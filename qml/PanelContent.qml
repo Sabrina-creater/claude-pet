@@ -13,6 +13,8 @@ Rectangle {
 
     property var sessions: JSON.parse(petApp.sessionsJson)
     property var summary: JSON.parse(petApp.summaryJson)
+    property var wake: JSON.parse(petApp.wakeJson)
+    property bool showWake: false
     property var current: null
     property var msgs: []
     property string providerFilter: "all"
@@ -146,11 +148,11 @@ Rectangle {
                      text: r.is_error ? "⚠️ 出错:" + (r.result || "未知错误")
                                       : "✅ 本轮完成" + cost + dur })
             panelRoot.msgs = a
-            // 续聊可能 fork 出新 session id,跟过去
+            // 后台回复若切换了 ID，明确提示；不再偷偷跳到另一个会话。
             if (r.session_id && panelRoot.current && r.session_id !== panelRoot.current.id) {
-                var c = JSON.parse(JSON.stringify(panelRoot.current))
-                c.id = r.session_id
-                panelRoot.current = c
+                a = panelRoot.msgs.slice()
+                a.push({ role: "sys", tools: [], text: "返回了不同的会话 ID，未认定为原会话续跑。请打开原渠道检查。" })
+                panelRoot.msgs = a
             }
         }
         function onChatFailed(err) {
@@ -170,23 +172,40 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 8
             Rectangle {
-                visible: !!panelRoot.current
+                visible: !!panelRoot.current || panelRoot.showWake
                 width: 28; height: 28; radius: 14
                 color: backMa.containsMouse ? "#33FFFFFF" : "#1AFFFFFF"
                 Text { anchors.centerIn: parent; text: "‹"; color: "#ECEEF2"; font.pixelSize: 18 }
                 MouseArea {
                     id: backMa; anchors.fill: parent; hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { panelRoot.current = null; panelRoot.msgs = [] }
+                    onClicked: { panelRoot.current = null; panelRoot.msgs = []; panelRoot.showWake = false }
                 }
             }
             Text {
                 Layout.fillWidth: true
-                text: panelRoot.current && panelRoot.live
+                text: panelRoot.showWake ? "额度与原页唤醒" : panelRoot.current && panelRoot.live
                       ? (panelRoot.live.title || panelRoot.live.project)
                       : "🐾 AI 会话"
                 color: "#ECEEF2"; font.pixelSize: 15; font.bold: true
                 elide: Text.ElideRight
+            }
+            Rectangle {
+                visible: !panelRoot.showWake
+                implicitWidth: wakeBtnText.implicitWidth + 16; height: 28; radius: 9
+                color: "#264DA3FF"
+                Accessible.role: Accessible.Button
+                Accessible.name: "额度唤醒"
+                Accessible.onPressAction: panelRoot.showWake = true
+                Text {
+                    id: wakeBtnText; anchors.centerIn: parent
+                    text: "唤醒" + (panelRoot.wake.pending ? " · " + panelRoot.wake.pending : "")
+                    color: "#9BC7FF"; font.pixelSize: 11
+                }
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                    onClicked: panelRoot.showWake = true
+                }
             }
             Rectangle {
                 visible: !panelRoot.current
@@ -214,7 +233,7 @@ Rectangle {
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: panelRoot.current ? 1 : 0
+            currentIndex: panelRoot.showWake ? 2 : panelRoot.current ? 1 : 0
 
             // ════════ 页 0:会话列表 ════════
             ColumnLayout {
@@ -321,7 +340,7 @@ Rectangle {
                                 }
                                 Item { Layout.fillWidth: true }
                                 Text {
-                                    text: panelRoot.stLabel(card.modelData.status, card.modelData.provider)
+                                    text: card.modelData.quotaBlocked ? "额度受限" : panelRoot.stLabel(card.modelData.status, card.modelData.provider)
                                     color: panelRoot.stColor(card.modelData.status)
                                     font.pixelSize: 11
                                 }
@@ -410,6 +429,20 @@ Rectangle {
                                     font.pixelSize: 9; elide: Text.ElideRight
                                 }
                                 Rectangle {
+                                    visible: card.modelData.channel === "app" || card.modelData.channel === "vscode"
+                                    implicitWidth: wakeSessionText.implicitWidth + 12; implicitHeight: 20
+                                    radius: 7; color: card.modelData.wakeEnabled ? "#2641D98D" : "#1AFFFFFF"
+                                    Text {
+                                        id: wakeSessionText; anchors.centerIn: parent
+                                        text: card.modelData.wakeEnabled ? "自动唤醒 ✓" : "自动唤醒 —"
+                                        color: "#B9C1CE"; font.pixelSize: 9
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: petApp.setWakeSession(card.modelData.sessionKey, !card.modelData.wakeEnabled)
+                                    }
+                                }
+                                Rectangle {
                                     radius: 7
                                     color: historyMa.containsMouse ? "#334DA3FF" : "#1AFFFFFF"
                                     implicitWidth: historyTxt.implicitWidth + 14; implicitHeight: 20
@@ -436,7 +469,7 @@ Rectangle {
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
                             onClicked: panelRoot.openOrigin(card.modelData)
                         }
-                        // 从列表移除(隐藏)这个会话 —— 不动任一 AI 的文件
+                        // 暂时隐藏这个会话；有新活动会自动回来，不动任一 AI 的文件
                         Rectangle {
                             visible: cardMa.containsMouse || rmMa.containsMouse || coMa.containsMouse
                                      || historyMa.containsMouse
@@ -783,6 +816,7 @@ Rectangle {
                     }
                 }
             }
+            WakePanel { Layout.fillWidth: true; Layout.fillHeight: true }
         }
     }
 
