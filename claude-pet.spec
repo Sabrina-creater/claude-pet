@@ -15,6 +15,7 @@ APP_VERSION = _vm.group(1) if _vm else "0.0.0"
 datas = [
     (str(proj / "qml"), "qml"),
     (str(proj / "web"), "web"),
+    (str(proj / "bridge"), "bridge"),
 ]
 
 # 动态 import 的模块 PyInstaller 静态分析看不到,显式声明

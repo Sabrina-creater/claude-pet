@@ -7,7 +7,8 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from quota_monitor import WakeQueue
-from origin_wakeup import OriginalPageSender
+from background_wakeup import WakeSender
+from bridge_install import candidates, install
 
 
 def read_codex_limits(binary):
@@ -95,7 +96,7 @@ class WakeService(QObject):
     def __init__(self, directory, open_page, codex_binary="", parent=None):
         super().__init__(parent)
         self.queue = WakeQueue(directory)
-        self.sender = OriginalPageSender(open_page)
+        self.sender = WakeSender(directory, open_page)
         self.codex_binary = codex_binary
         self.active = None
         self.last_check = ""
@@ -115,6 +116,7 @@ class WakeService(QObject):
     def publish(self):
         rows = self.queue.rows()
         value = json.dumps({"enabled":self.queue.enabled, "accessibility":self.sender.available(),
+                            "background":self.sender.background.available(),
                             "rows":rows, "active":self.active or "", "lastCheck":self.last_check,
                             "quota":self.limits,
                             "pending":sum(r["state"] not in ("paused", "watching", "running") for r in rows)},
@@ -129,7 +131,7 @@ class WakeService(QObject):
         if self.active:
             return
         key = self.queue.due()
-        if key and self.sender.available():
+        if key and self.sender.available(self.queue.entries[key]["target"]):
             self.start(key)
 
     def start(self, key):
@@ -161,6 +163,17 @@ class WakeService(QObject):
         self.queue.enabled = bool(enabled)
         self.queue.save()
         self.queue.log("all", "开启自动唤醒" if enabled else "暂停自动唤醒")
+        self.publish()
+
+    def install_bridge(self):
+        try:
+            paths = candidates()
+            if not paths:
+                raise ValueError("未找到本地 Claude VS Code 插件")
+            self.last_check = "\n".join(install(path) for path in paths)
+        except (OSError, ValueError, KeyError) as exc:
+            self.last_check = "后台通道安装未完成：" + str(exc)[:220]
+        self.queue.log("all", self.last_check)
         self.publish()
 
     def set_session(self, key, enabled):

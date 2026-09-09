@@ -62,21 +62,26 @@ independently optional; neither is required for the desktop-pet features.
    orientation comes out wrong)
 3. Leave **🚶 Wander** on and let it roam while you code
 
-## Resume after quota recovery (experimental in v1.5.0)
+## Resume after quota recovery (experimental in v1.5.1)
 
 Open the pet's session panel → **唤醒** (Wake) to enable monitoring. It is off by default.
-Allow **Claude Pet** under macOS System Settings → Privacy & Security → Accessibility,
-and keep the Mac awake and unlocked with the original client running.
+For Claude VS Code, click **安装 / 修复** (Install / Repair), then run **Developer: Reload
+Window** in the original VS Code window and keep the original Claude tab open. The local
+adapter supports the verified Claude extension **2.1.263**, backs up the vendor files,
+and refuses unknown versions. It uses the original page's send function and Claude channel,
+so background sending needs neither keyboard focus nor Accessibility permission.
 
 Explicit quota failures enter a persistent queue. At the estimated reset time, the pet
-opens the original channel, checks the conversation and empty composer, and submits a
-continuation message through that page. Existing drafts are preserved; manual progress
+checks the original session, page and idle state, and submits a continuation through that
+page. Existing drafts and attachments are preserved; manual progress
 cancels the old request. An uncertain submission is held for review instead of being resent.
 Codex account limits are read through the local CLI; no quota-reset credits are redeemed.
 
-App and VS Code adapters are implemented; automatic sending to terminal tabs is not included.
-Same-page, same-ID submission was checked in a dedicated Claude VS Code conversation.
-The full quota-recovery cycle and other clients still need further validation.
+Keep the pet, original client and original tab running, and keep the Mac awake. Claude VS
+Code supports background sending while locked; system sleep pauses execution. Other App / VS
+Code channels still use Accessibility and require an unlocked desktop. Automatic sending to
+terminal tabs is not included. Same-page, same-channel submission and a real reply were verified
+in a dedicated Claude VS Code session. The full quota-reset cycle and other clients still need validation.
 See the [implementation and validation notes](docs/ai-quota-wakeup-design.md).
 
 ## Run from source

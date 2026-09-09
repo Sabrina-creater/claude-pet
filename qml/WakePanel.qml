@@ -47,6 +47,16 @@ ColumnLayout {
         text: root.wake.quota.label || "Codex 额度暂不可读"
         color: "#9BA1AC"; font.pixelSize: 11; wrapMode: Text.Wrap
     }
+    RowLayout {
+        Layout.fillWidth: true
+        Text {
+            Layout.fillWidth: true
+            text: root.wake.background ? "Claude VS Code · 后台通道已连接" : "Claude VS Code · 等待安装或重新加载后台通道"
+            color: root.wake.background ? "#8FE6BC" : "#FFC44D"
+            font.pixelSize: 11; wrapMode: Text.Wrap
+        }
+        Action { text: "安装 / 修复"; onTapped: petApp.installWakeBridge() }
+    }
     Rectangle {
         visible: !root.wake.accessibility
         Layout.fillWidth: true
@@ -57,7 +67,7 @@ ColumnLayout {
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 9 }
             Text {
                 Layout.fillWidth: true
-                text: "需要允许 Claude Pet 使用辅助功能，才能在原会话输入框发送。未授权时会继续等待。"
+                text: "Claude VS Code 后台唤醒无需辅助功能。其他渠道仍需辅助功能权限，并在解锁后发送。"
                 color: "#F2D49B"; font.pixelSize: 11; wrapMode: Text.Wrap
             }
             Action { text: "打开辅助功能设置"; onTapped: petApp.requestWakePermission() }
@@ -136,7 +146,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Text {
             Layout.fillWidth: true
-            text: "锁屏、已有草稿或页面未确认时等待"
+            text: "Claude VS Code 支持锁屏续跑；请保留原标签页\n已有草稿、等待授权或电脑睡眠时无法续跑"
             color: "#777D89"; font.pixelSize: 10
         }
         Action { text: "查看记录"; onTapped: petApp.openWakeLog() }
