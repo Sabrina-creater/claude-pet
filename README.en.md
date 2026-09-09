@@ -80,8 +80,10 @@ Codex account limits are read through the local CLI; no quota-reset credits are 
 Keep the pet, original client and original tab running, and keep the Mac awake. Claude VS
 Code supports background sending while locked; system sleep pauses execution. Other App / VS
 Code channels still use Accessibility and require an unlocked desktop. Automatic sending to
-terminal tabs is not included. Same-page, same-channel submission and a real reply were verified
-in a dedicated Claude VS Code session. The full quota-reset cycle and other clients still need validation.
+terminal tabs is not included. A real macOS screen-lock test passed on 2026-09-09: the original
+Claude VS Code session received one background request and replied about five seconds later,
+while the screen remained locked. Session, page and channel IDs were unchanged. The full
+quota-reset cycle and other clients still need validation.
 See the [implementation and validation notes](docs/ai-quota-wakeup-design.md).
 
 ## Run from source
