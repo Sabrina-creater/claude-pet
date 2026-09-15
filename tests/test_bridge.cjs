@@ -64,6 +64,14 @@ test('draft, attachment, busy, permission dialog, and session change never submi
         assert.equal(f.sent.length, 0);
     }
 });
+test('failed transcript loads wait, while completed loads and legacy sessions can submit', async t => {
+    for (const [loadFailed, status, sent] of [[true, 'retry', 0], [false, 'submitted', 1], [undefined, 'submitted', 1]]) {
+        const f = fixture(), h = await host(t, f);
+        if (loadFailed !== undefined) f.session.loadFailed = signal(loadFailed);
+        assert.equal((await h.send()).status, status);
+        assert.equal(f.sent.length, sent);
+    }
+});
 test('manual continuation after probe cancels pending wake', async t => {
     const f = fixture(), h = await host(t, f);
     f.session.messages.value.push({type:'user', uuid:'manual', content:[]});

@@ -55,6 +55,14 @@ Requirements: macOS 14+ (AI matting uses the system Vision subject-lift API; mac
 but without photo/video matting). Apple Silicon recommended. Claude Code and Codex CLI are
 independently optional; neither is required for the desktop-pet features.
 
+### Upgrading to v1.5.2
+
+1. Choose **检查更新** (Check for Updates) in the tray, or download [v1.5.2](https://github.com/Sabrina-creater/claude-pet/releases/tag/v1.5.2). For a manual upgrade, quit the old pet and replace the App in Applications. Keep your local settings, imported assets and wake queue.
+2. Open **唤醒 → 安装 / 修复** (Wake → Install / Repair). This release supports Claude Code **2.1.270** and retains **2.1.263** compatibility; other versions need a matching pet adapter.
+3. Once the original VS Code requests finish and drafts are saved, run **Developer: Reload Window**. Keep the original Claude tab open, use **检查原页** (Check Original Page), then enable monitoring as needed.
+
+If you previously disabled Claude Code's **Auto Update** for a temporary downgrade, re-enable it. Long-term version pinning or downgrading is not required; compatibility updates belong in Claude Pet. See the [release notes and validation scope](https://github.com/Sabrina-creater/claude-pet/releases/tag/v1.5.2).
+
 ## Quick start
 
 1. **Right-click the pet** → care menu (single-click = session panel, double-click = pet it, drag = move)
@@ -62,14 +70,20 @@ independently optional; neither is required for the desktop-pet features.
    orientation comes out wrong)
 3. Leave **🚶 Wander** on and let it roam while you code
 
-## Resume after quota recovery (experimental in v1.5.1)
+## Resume after quota recovery (experimental in v1.5.2)
 
 Open the pet's session panel → **唤醒** (Wake) to enable monitoring. It is off by default.
 For Claude VS Code, click **安装 / 修复** (Install / Repair), then run **Developer: Reload
-Window** in the original VS Code window and keep the original Claude tab open. The local
-adapter supports the verified Claude extension **2.1.263**, backs up the vendor files,
-and refuses unknown versions. It uses the original page's send function and Claude channel,
-so background sending needs neither keyboard focus nor Accessibility permission.
+Window** in the original VS Code window and keep the original Claude tab open. Claude Pet
+v1.5.2 selects an adapter for Claude extension **2.1.270** or **2.1.263**, verifies the
+vendor file hashes and backs up the original files. It uses the original page's send
+function and Claude channel, so background sending needs neither keyboard focus nor
+Accessibility permission.
+
+Upgrade Claude Code normally, then update Claude Pet, run **Install / Repair** and reload
+the original VS Code window. Pinning or downgrading Claude Code is not required. An unknown
+extension version needs a new Claude Pet adapter; the installer refuses to guess private
+interfaces or overwrite unrecognized files. Future versions are not automatically compatible.
 
 Explicit quota failures enter a persistent queue. At the estimated reset time, the pet
 checks the original session, page and idle state, and submits a continuation through that
@@ -80,8 +94,9 @@ Codex account limits are read through the local CLI; no quota-reset credits are 
 Keep the pet, original client and original tab running, and keep the Mac awake. Claude VS
 Code supports background sending while locked; system sleep pauses execution. Other App / VS
 Code channels still use Accessibility and require an unlocked desktop. Automatic sending to
-terminal tabs is not included. A real macOS screen-lock test passed on 2026-09-09: the original
-Claude VS Code session received one background request and replied about five seconds later,
+terminal tabs is not included. A real macOS screen-lock test passed on 2026-09-09 with Claude
+Pet v1.5.1 and Claude extension 2.1.263: the original session received one background request
+and replied about five seconds later,
 while the screen remained locked. Session, page and channel IDs were unchanged. The full
 quota-reset cycle and other clients still need validation.
 See the [implementation and validation notes](docs/ai-quota-wakeup-design.md).

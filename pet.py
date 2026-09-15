@@ -94,7 +94,7 @@ def ghost_log(msg):
     except Exception:
         pass
 
-APP_VERSION = "1.5.1"           # 打包时 build-mac.sh 会把日期写进包名/Info.plist
+APP_VERSION = "1.5.2"           # 打包时 build-mac.sh 会把日期写进包名/Info.plist
 
 # ── 应用内自动更新:查 GitHub Releases,有新版弹框问一声,确认后下载 DMG 换包重启
 UPDATE_REPO = "Sabrina-creater/claude-pet"

@@ -9,19 +9,45 @@ import shutil
 import sys
 from pathlib import Path
 
-VERSION = "2.1.263"
-HASHES = {
-    "extension.js": "0eb46198cbb1ae18578de0f7b28ba8903ac0fd4a5d213eeb7c7973f11d9bffb7",
-    "webview/index.js": "a03b67638da956c9b1c403c639e52ba339ccecaacb52cf28d7d8eabd38b31339",
+ADAPTERS = {
+    "2.1.263": {
+        "hashes": {
+            "extension.js": "0eb46198cbb1ae18578de0f7b28ba8903ac0fd4a5d213eeb7c7973f11d9bffb7",
+            "webview/index.js": "a03b67638da956c9b1c403c639e52ba339ccecaacb52cf28d7d8eabd38b31339",
+        },
+        "host_anchor": "c4$=G,$.subscriptions.push(G),",
+        "host_args": "$,G",
+        "host_output": "J",
+        "page_anchor": "q=new T11(z,U);",
+        "page_args": "G,q",
+    },
+    "2.1.270": {
+        "hashes": {
+            "extension.js": "3fb0abbb980d4b27c35ea52be075f753a2893817a3375bc03a29a3f59cd158be",
+            "webview/index.js": "ec85ff7f907e9791c5222dfdd9dfc3b8c3db758fb2e48ca55f917d8901d0aa1e",
+        },
+        "host_anchor": "i6$=U,$.subscriptions.push(U),",
+        "host_args": "$,U",
+        "host_output": "Q",
+        "page_anchor": "q=new i51(z,U);",
+        "page_args": "G,q",
+    },
 }
-HOST_ANCHOR = "c4$=G,$.subscriptions.push(G),"
-PAGE_ANCHOR = "q=new T11(z,U);"
 REQUEST_ANCHOR = "async processRequestInner($,J){switch($.request.type){"
 MANIFEST = ".claude-pet-bridge.json"
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def adapter_for(extension):
+    package = json.loads((extension / "package.json").read_text())
+    version = package.get("version", "?")
+    adapter = ADAPTERS.get(version)
+    if package.get("publisher", "").lower() != "anthropic" or adapter is None:
+        raise ValueError(f"Claude 插件 {version} 尚未适配，请更新桌宠；未修改插件")
+    return version, adapter
 
 
 def candidates():
@@ -38,13 +64,14 @@ def candidates():
 def install(extension, resources=None):
     extension = Path(extension)
     resources = Path(resources or getattr(sys, "_MEIPASS", Path(__file__).parent)) / "bridge"
-    package = json.loads((extension / "package.json").read_text())
-    if package.get("publisher", "").lower() != "anthropic" or package.get("version") != VERSION:
-        raise ValueError(f"Claude 插件 {package.get('version', '?')} 尚未适配；未修改插件")
+    version, adapter = adapter_for(extension)
+    hashes = adapter["hashes"]
     manifest_path = extension / MANIFEST
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
+    if manifest and (manifest.get("version") != version or manifest.get("original") != hashes):
+        raise ValueError("后台通道版本与插件不匹配；未修改插件")
     originals = {}
-    for name, expected in HASHES.items():
+    for name, expected in hashes.items():
         current = (extension / name).read_bytes()
         if manifest:
             if digest(current) != manifest["patched"][name]:
@@ -57,13 +84,15 @@ def install(extension, resources=None):
         originals[name] = original
     host = originals["extension.js"].decode()
     page = originals["webview/index.js"].decode()
-    for text, anchor in [(host, HOST_ANCHOR), (page, PAGE_ANCHOR), (page, REQUEST_ANCHOR)]:
+    host_anchor, page_anchor = adapter["host_anchor"], adapter["page_anchor"]
+    for text, anchor in [(host, host_anchor), (page, page_anchor), (page, REQUEST_ANCHOR)]:
         if text.count(anchor) != 1:
             raise ValueError("Claude 插件接入点不唯一；未修改插件")
-    host = host.replace(HOST_ANCHOR, HOST_ANCHOR +
-        '(()=>{try{require("./claude-pet-origin.cjs").install($,G)}catch(e){J.error("Claude Pet bridge: "+e.message)}})(),')
+    host = host.replace(host_anchor, host_anchor +
+        '(()=>{try{require("./claude-pet-origin.cjs").install(' + adapter["host_args"] +
+        ')}catch(e){' + adapter["host_output"] + '.error("Claude Pet bridge: "+e.message)}})(),')
     page_source = (resources / "webview.js").read_text().split("if (typeof module !==")[0]
-    page = page.replace(PAGE_ANCHOR, PAGE_ANCHOR + "(" + page_source + ")(G,q);")
+    page = page.replace(page_anchor, page_anchor + "(" + page_source + ")(" + adapter["page_args"] + ");")
     page = page.replace(REQUEST_ANCHOR, REQUEST_ANCHOR +
         'case"pet_origin_probe":case"pet_origin_send":{let R=this.petOriginHandler?await this.petOriginHandler($.request):{status:"retry",message:"页面桥接尚未就绪"};this.send({type:"response",requestId:$.requestId,response:R})}break;')
     patched = {"extension.js": host.encode(), "webview/index.js": page.encode()}
@@ -80,8 +109,8 @@ def install(extension, resources=None):
             tmp = target.with_suffix(target.suffix + ".pet-tmp")
             tmp.write_bytes(content)
             tmp.replace(target)
-        manifest_path.write_text(json.dumps({"version": VERSION, "protocol": 1,
-            "original": HASHES, "patched": {name:digest(data) for name, data in patched.items()}}, indent=2))
+        manifest_path.write_text(json.dumps({"version": version, "protocol": 1,
+            "original": hashes, "patched": {name:digest(data) for name, data in patched.items()}}, indent=2))
     except Exception:
         for name, original in originals.items():
             (extension / name).write_bytes(original)
@@ -92,14 +121,18 @@ def install(extension, resources=None):
 
 def uninstall(extension):
     extension = Path(extension)
+    version, adapter = adapter_for(extension)
+    hashes = adapter["hashes"]
     manifest_path = extension / MANIFEST
     manifest = json.loads(manifest_path.read_text())
-    for name in HASHES:
+    if manifest.get("version") != version or manifest.get("original") != hashes:
+        raise ValueError("后台通道版本与插件不匹配；未覆盖插件")
+    for name in hashes:
         if digest((extension / name).read_bytes()) != manifest["patched"][name]:
             raise ValueError("插件文件已变化，未自动覆盖；请重新安装官方 Claude 插件")
-        if digest((extension / ".claude-pet-original" / name).read_bytes()) != HASHES[name]:
+        if digest((extension / ".claude-pet-original" / name).read_bytes()) != hashes[name]:
             raise ValueError("原文件备份校验失败，未覆盖插件")
-    for name in HASHES:
+    for name in hashes:
         shutil.copyfile(extension / ".claude-pet-original" / name, extension / name)
     manifest_path.unlink()
     (extension / "claude-pet-origin.cjs").unlink(missing_ok=True)

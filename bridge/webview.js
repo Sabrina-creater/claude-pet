@@ -26,7 +26,7 @@ function installPetOriginPage(connection, sessions, doc = document) {
             return reply('retry', '后台请求已过期，未发送');
         if (identity.pageId !== request.pageId || identity.lastUserId !== request.lastUserId)
             return reply('cancelled', '原页面或最后一条用户消息已变化');
-        if (identity.busy || identity.loading || value(session.pendingInput) ||
+        if (identity.busy || identity.loading || value(session.loadFailed) || value(session.pendingInput) ||
             value(session.permissionRequests)?.length || value(session.userDialogRequests)?.length ||
             value(session.speechToTextActive))
             return reply('retry', '原会话正在运行、加载或等待操作');
